@@ -59,6 +59,8 @@ proxmox_backup_dump_rules:
   - { glob: /srv/backup-src/pv/cert-backup/cert-backup/*.yaml, max_age_h: 26, min_count: 1 }
   # Immich's own nightly database dump (02:00), on the share above.
   - { glob: /srv/backup-src/immich/backups/immich-db-backup-*.sql.gz, max_age_h: 26, min_count: 1 }
+  # The storage VM's retained image (ADR 0017): missing or not written means its replica is stale
+  - { glob: /srv/backup-src/k3s-block/images/9998/vm-9998-disk-0.raw, max_age_h: 26, min_count: 1 }
   - { glob: "{{ proxmox_backup_vzdump_glob }}", max_age_h: 192, min_count: 1 }
   # Weekly TrueNAS (VM100) boot-disk dump: stays local (the key kit holds its config), but must keep arriving.
   - { glob: /usbbk/vz/dump/vzdump-qemu-100-*.vma, max_age_h: 192, min_count: 1 }

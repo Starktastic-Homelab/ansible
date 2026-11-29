@@ -954,10 +954,27 @@ class SharedPlayTests(unittest.TestCase):
         ps = plays('storage-preflight.yml')
         # The expiry has no dry run, so this fetch and validate is its only pre-lock check of the inventory: a fetch
         # failure (a GitHub outage, a missing file) ends the run before acquire, not under a kept lock (finding n=17).
-        self.assertEqual([p['hosts'] for p in ps], ['all', 'localhost', 'masters[0]', 'localhost', 'localhost'])
+        self.assertEqual([p['hosts'] for p in ps],
+                         ['all', 'localhost', 'masters[0]', 'storage', 'localhost', 'localhost'])
         self.assertEqual(ps[1]['name'], 'Fetch and validate the inventory at the branch tip')
-        self.assertEqual(ps[4]['tasks'], plays('storage-dry-run.yml')[-1]['tasks'])  # checkout only: no kubeconfig ran
-        ps = ps[:1] + ps[2:4]
+        self.assertEqual(ps[5]['tasks'], plays('storage-dry-run.yml')[-1]['tasks'])  # checkout only: no kubeconfig ran
+        # An unreachable (booting) storage VM must record installed=false, not end the run: no any_errors_fatal there.
+        probe = ps[3]
+        self.assertNotIn('any_errors_fatal', probe)
+        self.assertEqual([module(t, 'import_role') for t in probe['tasks']],
+                         [{'name': 'storage_vm', 'tasks_from': 'installed-check.yml'}])
+        stat = by_name(role_tasks('installed-check'), 'Find the installed reconcile wrapper and config')
+        self.assertEqual(stat['loop'], ['/usr/local/sbin/storage-reconcile', '/etc/homelab-storage/config.json'])
+        self.assertEqual((stat['ignore_unreachable'], stat['failed_when'], stat['become']), (True, False, True))
+        wrapper = argv(by_name(load(ROOT / 'storage-expiry.yml'), 'List pending-delete volumes past quarantine'))[0]
+        self.assertEqual(stat['loop'][0], wrapper)
+        self.assertEqual(stat['loop'][1], module(by_name(role_tasks('assert'), 'Find the installed storage config'),
+                                                 'stat')['path'])
+        record = ps[4]['tasks']
+        self.assertIn("hostvars[groups['storage'][0]].storage_vm_installed is defined", module(record[0], 'assert')['that'])
+        self.assertIn('installed={{', module(by_name(record, 'Write the install answer to the step outputs'),
+                                              'lineinfile')['line'])
+        ps = ps[:1] + ps[2:3] + ps[4:5]
         self.assertTrue(all(p['any_errors_fatal'] is True for p in ps))
         text = (ROOT / 'storage-preflight.yml').read_text()
         self.assertNotIn('lock-verify', text)
@@ -990,9 +1007,30 @@ class SharedPlayTests(unittest.TestCase):
         for answer, want in ((True, 'k3s=true'), (False, 'k3s=false')):
             hv = {'groups': {'masters': ['m']}, 'hostvars': {'m': {'storage_vm_k3s_ready': answer}}}
             self.assertEqual(Templar(variables=hv).template(trust_as_template(line)), want)
-        need = module(by_name(record, 'Require the answer of masters[0]'), 'assert')['that']
-        self.assertFalse(holds(need, groups={'masters': ['m']}, hostvars={'m': {}}))
-        self.assertTrue(holds(need, groups={'masters': ['m']}, hostvars={'m': {'storage_vm_k3s_ready': False}}))
+        need = module(by_name(record, 'Require the answers of masters[0] and the storage VM'), 'assert')['that']
+        groups = {'masters': ['m'], 'storage': ['s']}
+        both = {'m': {'storage_vm_k3s_ready': False}, 's': {'storage_vm_installed': False}}
+        self.assertFalse(holds(need, groups=groups, hostvars={**both, 'm': {}}))
+        self.assertFalse(holds(need, groups=groups, hostvars={**both, 's': {}}))
+        self.assertFalse(holds(need, groups={**groups, 'storage': ['s', 't']}, hostvars={**both, 't': {}}))
+        self.assertTrue(holds(need, groups=groups, hostvars=both))
+        line = module(by_name(record, 'Write the install answer to the step outputs'), 'lineinfile')['line']
+        for answer, want in ((True, 'installed=true'), (False, 'installed=false')):
+            hv = {'groups': groups, 'hostvars': {'s': {'storage_vm_installed': answer}}}
+            self.assertEqual(Templar(variables=hv).template(trust_as_template(line)), want)
+        installed = trust_as_template(module(by_name(role_tasks('installed-check'),
+                                                     'Record whether the storage VM is installed'),
+                                             'set_fact')['storage_vm_installed'])
+        down = {'unreachable': True, 'msg': 'connect to host: Connection refused'}
+        for results, want in (([{'stat': {'exists': True, 'executable': True}}, {'stat': {'exists': True}}], True),
+                              ([{'stat': {'exists': True, 'executable': False}}, {'stat': {'exists': True}}], False),
+                              ([{'stat': {'exists': False}}, {'stat': {'exists': True}}], False),
+                              ([{'stat': {'exists': True, 'executable': True}}, {'stat': {'exists': False}}], False),
+                              ([down, down], False), (None, False)):
+            with self.subTest(results=results):
+                stat = {'unreachable': True} if results is None else {'results': results}
+                got = Templar(variables={'storage_vm_installed_stat': stat}).template(installed)
+                self.assertEqual(str(got).strip(), str(want))
 
     def test_host_metrics_reads_only_on_pve(self):
         tasks = role_tasks('host-metrics')

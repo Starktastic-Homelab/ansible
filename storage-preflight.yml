@@ -2,6 +2,8 @@
 # The storage workflows' check before they try the lock: reads only, takes no lock. It fetches and validates the
 # inventory (the expiry's only pre-lock fetch: a failure must not keep the lock, D31), then writes k3s=true|false to
 # the step outputs; false (no k3s on masters[0], a rebuild before its deploy) skips the run green. Any failure goes red.
+# It also writes installed=true|false (the storage VM answers and has its wrapper and config.json); only the expiry
+# gates on it, since storage.yml is the run that installs them on a recreated VM.
 # Lab: ansible-playbook -i <lab>/inventory.yml -e @<lab>/vars.yml storage-preflight.yml
 - name: Import the lab guard
   ansible.builtin.import_playbook: storage-play-lab-guard.yml
@@ -19,22 +21,40 @@
         name: storage_vm
         tasks_from: k3s-check.yml
 
-- name: Record the k3s answer
+# No any_errors_fatal: an unreachable storage VM (still booting) records false instead of ending the run.
+- name: Check that the storage VM is installed
+  hosts: storage
+  gather_facts: false
+  tasks:
+    - name: Look for the wrapper and config.json
+      ansible.builtin.import_role:
+        name: storage_vm
+        tasks_from: installed-check.yml
+
+- name: Record the k3s and install answers
   hosts: localhost
   gather_facts: false
   become: false
   any_errors_fatal: true
   tasks:
     # An empty masters group or a master that never answered fails here, never reads as a skip.
-    - name: Require the answer of masters[0]
+    - name: Require the answers of masters[0] and the storage VM
       ansible.builtin.assert:
         that:
           - hostvars[groups['masters'][0]].storage_vm_k3s_ready is defined
+          - groups['storage'] | length == 1
+          - hostvars[groups['storage'][0]].storage_vm_installed is defined
 
     - name: Write the k3s answer to the step outputs
       ansible.builtin.lineinfile:
         path: "{{ lookup('env', 'GITHUB_OUTPUT') }}"
         line: "k3s={{ hostvars[groups['masters'][0]].storage_vm_k3s_ready | bool | lower }}"
+      when: lookup('env', 'GITHUB_OUTPUT') | length > 0
+
+    - name: Write the install answer to the step outputs
+      ansible.builtin.lineinfile:
+        path: "{{ lookup('env', 'GITHUB_OUTPUT') }}"
+        line: "installed={{ hostvars[groups['storage'][0]].storage_vm_installed | bool | lower }}"
       when: lookup('env', 'GITHUB_OUTPUT') | length > 0
 
     - name: Show the k3s answer

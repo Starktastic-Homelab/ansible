@@ -1,0 +1,21 @@
+---
+# storage, before the expiry's maintenance lock. A recreated storage VM that is still booting, or has had no storage.yml
+# run yet, has no wrapper or config.json, so storage-expiry.yml would fail under the lock and D31 would keep it,
+# blocking every storage.yml run that would install them. Unreachable or missing records false; the expiry skips green.
+- name: Find the installed reconcile wrapper and config
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /usr/local/sbin/storage-reconcile
+    - /etc/homelab-storage/config.json
+  become: true
+  register: storage_vm_installed_stat
+  ignore_unreachable: true
+  failed_when: false
+
+- name: Record whether the storage VM is installed
+  ansible.builtin.set_fact:
+    storage_vm_installed: >-
+      {{ (storage_vm_installed_stat.results | default([]) | length == 2)
+         and (storage_vm_installed_stat.results[0].stat.executable | default(false))
+         and (storage_vm_installed_stat.results[1].stat.exists | default(false)) }}

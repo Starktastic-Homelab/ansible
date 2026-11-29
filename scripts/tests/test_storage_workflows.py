@@ -324,16 +324,19 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn('maintenance_lock.py', check['run'])
                 ready = {('ready', 'ready'): 'true', ('held', 'held'): 'false'}
                 self.assertTrue(evaluate(check['if'], ready))
+                # The expiry also gates on installed (test_expiry_skips_an_uninstalled_storage_vm); storage.yml never.
+                installed = {('preflight', 'installed'): 'true'} if name == 'storage-expiry.yml' else {}
+                extra = '\ninstalled=true' if installed else ''
                 for k3s in ('false', ''):  # false: no k3s; unset: the check did not run or failed
-                    self.assertFalse(evaluate(lock['if'], {**ready, ('preflight', 'k3s'): k3s}), k3s)
-                self.assertTrue(evaluate(lock['if'], {**ready, ('preflight', 'k3s'): 'true'}))
+                    self.assertFalse(evaluate(lock['if'], {**ready, **installed, ('preflight', 'k3s'): k3s}), k3s)
+                self.assertTrue(evaluate(lock['if'], {**ready, **installed, ('preflight', 'k3s'): 'true'}))
                 for k3s, exit, rc, warned in (('k3s=false', '0', 0, True), ('k3s=true', '0', 0, False),
                                               ('', '2', 1, False),  # an unreachable master or any error: red
                                               ('', '0', 1, False),  # no answer written: red, never a silent skip
                                               ('k3s=maybe', '0', 1, False)):
                     with tempfile.TemporaryDirectory() as d:
                         f = Fixture(d)
-                        f.env.update(FIXTURE_OUTPUT=k3s, FIXTURE_EXIT=exit)
+                        f.env.update(FIXTURE_OUTPUT=k3s + extra, FIXTURE_EXIT=exit)
                         got = f.run(check)
                         self.assertEqual(got.returncode != 0, bool(rc), got.stderr)
                         self.assertEqual(bool(re.search(r'(?m)^::warning::.*k3s', got.stdout)), warned)
@@ -350,6 +353,33 @@ class WorkflowTests(unittest.TestCase):
         # D51's adopted reconcile does not depend on it: the runbook holds the lock and reads its own log.
         self.assertFalse(evaluate(step('storage.yml', id='preflight')['if'],
                                   {('ready', 'ready'): 'true', ('held', 'held'): 'true'}))
+
+    def test_expiry_skips_an_uninstalled_storage_vm(self):
+        # A recreated storage VM (booting, or before its first storage.yml run) has no storage-reconcile or config.json:
+        # the expiry must skip green before the lock, or D31 keeps it and blocks the storage.yml run that installs them.
+        expiry = steps('storage-expiry.yml')
+        check, lock = step('storage-expiry.yml', id='preflight'), step('storage-expiry.yml', id='lock')
+        self.assertEqual(expiry.index(check) + 1, expiry.index(lock))
+        go = {('ready', 'ready'): 'true', ('preflight', 'k3s'): 'true'}
+        for installed in ('false', ''):  # false: not installed or unreachable; unset: the check did not run or failed
+            self.assertFalse(evaluate(lock['if'], {**go, ('preflight', 'installed'): installed}), installed)
+        self.assertTrue(evaluate(lock['if'], {**go, ('preflight', 'installed'): 'true'}))
+        for written, rc, warned in (('k3s=true\ninstalled=false', 0, True), ('k3s=true\ninstalled=true', 0, False),
+                                    ('k3s=true', 1, False),  # no install answer: red, never a silent skip
+                                    ('k3s=true\ninstalled=maybe', 1, False)):
+            with self.subTest(written=written), tempfile.TemporaryDirectory() as d:
+                f = Fixture(d)
+                f.env.update(FIXTURE_OUTPUT=written)
+                got = f.run(check)
+                self.assertEqual(got.returncode != 0, bool(rc), got.stderr)
+                self.assertEqual(bool(re.search(r'(?m)^::warning::.*storage-reconcile', got.stdout)), warned)
+                self.assertFalse((f.lock / 'operation.json').exists())
+        # storage.yml installs the wrapper and config.json, so a recreated VM must still reach its lock and reconcile.
+        go = {('ready', 'ready'): 'true', ('held', 'held'): 'false', ('preflight', 'k3s'): 'true',
+              ('preflight', 'installed'): 'false'}
+        for s in (playbook_step('storage.yml', 'storage-dry-run.yml'), step('storage.yml', id='lock')):
+            self.assertNotIn('installed', s['if'])
+            self.assertTrue(evaluate(s['if'], go), s['name'])
 
     def test_lock_held_exits_zero(self):
         for name in NAMES:

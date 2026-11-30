@@ -198,6 +198,19 @@ class DumpTests(unittest.TestCase):
         fresh = [('/s/pv/cert-backup/cert-backup/a--b.yaml', 5, NOW - H)]
         self.assertEqual(script().dump_problems(fresh, NOW, rules[2:3]), [])
 
+    def test_retained_image_dump_rule(self):
+        # The storage VM's retained image (ADR 0017): MMP rewrites it every 5 s, so an old mtime is a stale replica.
+        path = '/srv/backup-src/k3s-block/images/9998/vm-9998-disk-0.raw'
+        rule = next(r for r in defaults()['proxmox_backup_dump_rules'] if r['glob'] == path)
+        self.assertEqual(rule, {'glob': path, 'max_age_h': 26, 'min_count': 1})
+        old = script().dump_problems([(path, 10, NOW - (rule['max_age_h'] + 1) * H)], NOW, [rule])
+        self.assertEqual(len(old), 1, old)
+        self.assertTrue(old[0].startswith('stale:'), old)
+        self.assertEqual(script().dump_problems([(path, 10, NOW - H)], NOW, [rule]), [])
+        missing = script().dump_problems([], NOW, [rule])
+        self.assertEqual(len(missing), 1, missing)
+        self.assertTrue(missing[0].startswith('missing:'), missing)
+
 class ResticTests(unittest.TestCase):
     def test_restic_argv_has_excludes_tag_and_one_snapshot(self):
         paths = ['/srv/backup-src', '/etc', '/usbbk/git', '/root']

@@ -38,6 +38,29 @@ to that service user. The role checks UUID
 runner. Restart the runner service in an approved window if supplementary group
 membership changed. This bootstrap is manual, never part of `k3s.yml`.
 
+The same playbook also changes VM300 itself. It sets `kernel.panic_on_oops=1` and
+`kernel.panic=10` live (`/etc/sysctl.d/90-panic-reboot.conf`), so a guest oops
+reboots VM300 10 s later instead of leaving a half-dead kernel. It also owns
+`runner-cleanup.service` and `.timer` (daily Docker prune and runner workspace
+cleanup, `TimeoutStartSec=1h`). A hand edit to those units is reverted on the
+next run. Don't run it during a storage cutover: an oops reboot wipes
+`/run/homelab-cutover`.
+
+**After an unexplained VM300 reboot:**
+- VM300 boots with SeaBIOS, so there is no efi-pstore. The oops that caused a
+  panic reboot is usually lost, because the guest resets before journald writes
+  it. Check `journalctl -k -b -1` anyway, and record the reboot with pve's crash
+  history (memory corruption is suspected on that host, see 2026-12-01 below).
+- Check `/var/lib/homelab-maintenance/operation.json`. A lock held across the
+  reboot is released per [maintenance-lock-release.md](maintenance-lock-release.md)
+  "After a reboot".
+- Re-stage `/run/homelab-cutover` if a storage cutover is in progress.
+- On 2026-12-01 (no panic-reboot yet), an oops killed containerd's GC thread in
+  `rmdir` during the nightly prune. containerd's GC then waited forever, so every
+  `docker rm` hung, and each CI job stopped at "Stop containers" until its
+  30-minute limit. Restarting containerd would hang again on the same directory;
+  only a guest reboot cleared it. The bad pointer had one flipped bit (bit 49).
+
 Deploy uses the helper from ansible `main` (a separate checkout), acquires before configuration, verifies immediately
 before the playbook, and releases only after success. Terraform's companion PR
 holds the same lock through drain/apply and releases before dispatching Ansible.
@@ -147,7 +170,8 @@ Step by step, with `scripts/maintenance_lock_op.sh`: [maintenance-lock-release.m
 
 The retired iSCSI status/preflight executor, request dispatcher/installer and
 user-service template are removed. `maintenance-runner.yml` retains the VM300
-instance marker, operation directory and runner group access. Preserve installed
+instance marker, operation directory and runner group access, and adds the
+panic-reboot sysctl and the cleanup timer described above. Preserve installed
 immutable runtimes, manifests and operation receipts as historical evidence; do
 not modify them in place or reuse old receipts as current writer authority.
 The generic maintenance helper and native deployment locking remain in use.

@@ -3,3 +3,5 @@ maintenance_runner_instance: cc1aeeb7-4827-466c-9d4b-5dc6c881f193
 maintenance_runner_root: /var/lib/homelab-maintenance
 maintenance_runner_group: homelab-maintenance
 # Set maintenance_runner_user in the reviewed inventory; do not guess it.
+# The Actions runner's install directory; the cleanup timer prunes its _work and _diag.
+maintenance_runner_actions_dir: "/home/{{ maintenance_runner_user }}/actions-runner"

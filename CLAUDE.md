@@ -10,7 +10,8 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
   org secret `KUBECONFIG_RAW`). Path-ignored: `README.md`, `renovate.json`, `group_vars/proxmox_hosts/**`,
   `roles/ser2net/**`, `ser2net.yml`, the `proxmox_guest_startup` role, playbook, workflow and test, the `proxmox_backup`
   role, playbook, workflow and test, the `proxmox_zfs_trim` role, playbook, workflow and test, the
-  `proxmox_workflow_dispatch` role, playbook, workflow and test. Docs-only commits (including this file) need
+  `proxmox_workflow_dispatch` role, playbook, workflow and test, the `maintenance_runner` role, playbook and test
+  (applied to VM300 by hand). Docs-only commits (including this file) need
   `[skip ci]`.
 - `deploy.yml` also runs on Terraform's `repository_dispatch: infrastructure-changed`. Deploys queue and
   are never cancelled, since an interrupted `helm upgrade` leaves a pending release.

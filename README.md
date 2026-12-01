@@ -120,7 +120,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `proxmox_zfs_trim` | Proxmox host | Weekly full trim of opted-in ZFS pools (Debian's script; rpool opted in, NVMe pools by default) |
 | `ser2net` | Proxmox host | Exposes the Zigbee USB dongle on TCP port 3333 |
 | `proxmox_csi_storage` | Proxmox host, by hand | Registers the NFS storage, resource pool, role and API token for Proxmox CSI, and refuses anything that already differs |
-| `maintenance_runner` | the runner VM, by hand | Creates the maintenance directory and the marker that identifies this runner |
+| `maintenance_runner` | the runner VM, by hand | Creates the maintenance directory and the marker that identifies this runner, reboots VM300 10 s after a kernel oops, and installs the daily Docker and workspace cleanup timer |
 
 ## Workflows
 

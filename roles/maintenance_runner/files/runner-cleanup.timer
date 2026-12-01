@@ -1,0 +1,10 @@
+# Managed by ansible roles/maintenance_runner.
+[Unit]
+Description=Daily runner cleanup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

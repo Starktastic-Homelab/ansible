@@ -35,6 +35,10 @@ on:
       - 'proxmox-workflow-dispatch.yml'
       - '.github/workflows/proxmox-workflow-dispatch.yml'
       - 'scripts/tests/test_proxmox_workflow_dispatch.py'
+      # Applied by hand to VM300 (maintenance-runner.yml); k3s.yml does not use it.
+      - 'roles/maintenance_runner/**'
+      - 'maintenance-runner.yml'
+      - 'scripts/tests/test_maintenance_runner_role.py'
       # storage.yml runs these; k3s.yml has no storage play.
       - 'roles/storage_vm/**'
       - 'storage.yml'

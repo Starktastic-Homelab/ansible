@@ -1,0 +1,12 @@
+# Managed by ansible roles/maintenance_runner.
+[Unit]
+Description=Clean up Docker and runner workspace
+
+[Service]
+Type=oneshot
+# A hung prune fails the unit instead of leaving it activating for good (2026-12-01).
+TimeoutStartSec=1h
+ExecStart=/usr/bin/docker system prune --all --force --filter until=72h
+ExecStart=/usr/bin/find {{ maintenance_runner_actions_dir }}/_work -mindepth 2 -maxdepth 2 -mtime +3 -exec rm -rf {} +
+ExecStart=/usr/bin/find {{ maintenance_runner_actions_dir }}/_diag -name *.log -mtime +7 -delete
+ExecStart=/usr/bin/journalctl --vacuum-size=50M

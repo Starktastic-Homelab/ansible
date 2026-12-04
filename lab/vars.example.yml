@@ -5,7 +5,6 @@
 vip_address: 192.0.2.41
 mgmt_iface: eth0
 flannel_iface: eth1
-proxmox_csi_enabled: false
 k3s_node_retirement_enabled: false
 storage_vm_api_url: https://192.0.2.41:6443
 

@@ -1273,10 +1273,9 @@ class LabExampleTests(unittest.TestCase):
         self.assertEqual((set(groups['masters']['hosts']), set(groups['workers']['hosts'])),
                          ({'lab-server'}, {'lab-server', 'lab-agent'}))
         lab_vars = load(ROOT / 'lab/vars.example.yml')
-        self.assertEqual({k: lab_vars[k] for k in ('mgmt_iface', 'flannel_iface', 'proxmox_csi_enabled',
-                                                   'k3s_node_retirement_enabled')},
-                         {'mgmt_iface': 'eth0', 'flannel_iface': 'eth1', 'proxmox_csi_enabled': False,
-                          'k3s_node_retirement_enabled': False})
+        self.assertEqual({k: lab_vars[k] for k in ('mgmt_iface', 'flannel_iface', 'k3s_node_retirement_enabled')},
+                         {'mgmt_iface': 'eth0', 'flannel_iface': 'eth1', 'k3s_node_retirement_enabled': False})
+        self.assertNotIn('proxmox_csi_enabled', lab_vars)
         self.assertRegex(lab_vars['storage_vm_inventory_repo'], r'^/maintenance/lab-storage/.+[.]git$')
         self.assertEqual(lab_vars['storage_vm_timings']['quarantine_seconds'], 900)
         self.assertEqual(set(lab_vars['storage_vm_timings']), set(load(ROLE / 'defaults/main.yml')['storage_vm_timings']))

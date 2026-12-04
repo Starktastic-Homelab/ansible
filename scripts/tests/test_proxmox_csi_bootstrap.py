@@ -106,7 +106,10 @@ class BootstrapTests(unittest.TestCase):
     def test_production_activation_keeps_explicit_opt_out(self):
         settings = read("group_vars/all/proxmox_csi.yml")
         self.assertIs(settings["proxmox_csi_enabled"], True)
-        self.assertIs(settings["k3s_node_retirement_enabled"], True)
+        retirement = read("group_vars/all/k3s_node_retirement.yml")
+        self.assertIs(retirement["k3s_node_retirement_enabled"], True)
+        self.assertEqual(retirement["k3s_node_retirement_ca_path"], "{{ playbook_dir }}/files/proxmox-api-trust.pem")
+        self.assertNotIn("k3s_node_retirement_enabled", settings)
         self.assertEqual(settings["proxmox_csi_region"], "homelab")
         task = read("roles/k3s_common/tasks/main.yml")[0]
         self.assertFalse(Templar(variables=self.variables()).evaluate_expression(

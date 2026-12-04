@@ -14,9 +14,3 @@ proxmox_csi_node_labels: >-
     {'csi.proxmox.sinextra.dev/max-volume-attachments': '29'}
     if 'workers' in group_names else {}
   ) }}
-
-# Exact public server certificate, independently verified over Proxmox SSH.
-# Exact-generation retirement runs before agents join; API visibility fails closed.
-k3s_node_retirement_enabled: true
-# Refresh this trust anchor before a Proxmox API certificate rotation.
-k3s_node_retirement_ca_path: "{{ playbook_dir }}/files/proxmox-api-trust.pem"

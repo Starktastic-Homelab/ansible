@@ -4,6 +4,7 @@ Also linked from `maintenance-coordination.md` (failed operations). Revised 2026
 - **PIN** = ansible `887269798650e88fed791bb4f22a47bf50ad17be` (short `8872697`), the commit CI checked the lock helper out at until 2026-11-23. It is on `origin/codex/storage-maintenance` only. CI now checks the helper out from ansible `main` (terraform `apply.yml`, `validate-and-plan.yml`; ansible `deploy.yml`, `storage.yml`, `storage-expiry.yml`, `validate.yml`). Records either helper wrote read the same.
 - The release uses `scripts/maintenance_lock_op.sh` and its sibling `scripts/maintenance_lock.py`, both from one ansible `main` commit (4.1). Line cites `maintenance_lock.py:N` are that file on main. Main's helper is PIN's plus `execution.guard`; lines 1-82 are the same in both.
 - ansible `origin/main` = `1eab126`, terraform `origin/main` = `a8aff78` when this was written.
+- On 2026-12-06, after terraform #261 (terraform `origin/main` = `d265653`), every terraform `apply.yml`, `validate-and-plan.yml` and `drift.yml` cite, terraform `CLAUDE.md@main:25-27` and README `:96` and `:106-107` were set to that commit. The `maintenance_apply.py` cites and ansible's own `deploy.yml` cites were not updated; many are off.
 
 Tested offline:
 - `scripts/tests/test_maintenance_lock_op.py` runs the script and the sibling helper as real processes against a temp root and a frozen schema-1 record in the format the PIN helper writes. It covers every exit code, hold then release at `held`, a held `guard` under `timeout` (exit 124, record unchanged, no process left), release refused while `execution.guard` is held, the NEW-record message, and the nonce never in any output. CI runs it (`validate.yml`).
@@ -23,7 +24,7 @@ Precedent: one failed-run lock has been released by hand. That was ansible deplo
 
 Use it when all of these are true:
 - `/var/lib/homelab-maintenance/operation.json` exists on VM300.
-- Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Both workflows set this (terraform `apply.yml@main:112`, ansible `deploy.yml@main:47`). The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
+- Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Both workflows set this (terraform `apply.yml@main:121`, ansible `deploy.yml@main:47`). The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
 - Its `stage` is `acquired`, `applying` or `recovering`. Those are the only stages CI writes (`maintenance_lock.py:135`; `maintenance_apply.py@main:152,161`). `held` means a person took it over: stop and find out who, unless your own `held-by-me` marker (4.4) is there.
 - That run attempt has ended (failed or cancelled), and no process of it is left on VM300 (2.3).
 
@@ -62,7 +63,7 @@ sudo python3 -I -c 'import json; d=json.load(open("/var/lib/homelab-maintenance/
 
 Write down `owner`, `operation`, `stage` and `created_at` (UTC, written at acquire, `maintenance_lock.py:137`).
 - Possible `operation` values: `ansible-deploy` (`deploy.yml@main:94`), and `terraform-normal`, `terraform-drain` or `terraform-destroy` (terraform `maintenance_apply.py@main:113`).
-- `instance` must equal `maintenance_runner_instance` (`roles/maintenance_runner/defaults/main.yml:2`; CI writes it at `apply.yml@main:111`, `deploy.yml@main:43`). If it is anything else, stop; `maintenance_lock_op.sh` refuses it too.
+- `instance` must equal `maintenance_runner_instance` (`roles/maintenance_runner/defaults/main.yml:2`; CI writes it at `apply.yml@main:120`, `deploy.yml@main:43`). If it is anything else, stop; `maintenance_lock_op.sh` refuses it too.
 - If the read fails with a JSON error, the record is corrupt. Stop (section 1).
 - Stray `stage-<hex>.json` files are left over from an interrupted `advance` (`maintenance_lock.py:160-162`). They are harmless. Leave them.
 
@@ -87,10 +88,10 @@ Check that nothing is in flight on the runner. Every repo here has self-hosted j
 for r in terraform ansible packer apps; do gh run list -R Starktastic-Homelab/$r --status in_progress; gh run list -R Starktastic-Homelab/$r --status queued; done
 ```
 
-Only `deploy.yml@main:93-105` and `apply.yml@main:181-188` use the lock. These jobs also run on `self-hosted` and ignore it (all `@main`, line of `runs-on`):
+Only `deploy.yml@main:93-105` and `apply.yml@main:201-220` use the lock. These jobs also run on `self-hosted` and ignore it (all `@main`, line of `runs-on`):
 - ansible: `i915-sriov-upgrade.yml:20` (reboots the Proxmox host, 3.8), `i915-acceptance.yml:39`, `csi-activation-preflight.yml:21`, `proxmox-backup.yml:16`, `proxmox-guest-startup.yml:17`, `ser2net.yml:16`, `validate.yml:98`;
 - packer: `build.yml:18`;
-- terraform: `validate-and-plan.yml:50` (the plan job), `drift.yml:11` (daily 08:00 UTC, `:5`);
+- terraform: `validate-and-plan.yml:54` (the plan job), `drift.yml:11` (daily 08:00 UTC, `:5`), `apply.yml:251` (the `cleanup` job; a PR closed without merging starts it too);
 - apps: `refresh.yaml:15`.
 
 ### 2.3 Check that no process of the owner is left
@@ -114,7 +115,7 @@ In Ben's shell, the same checks are `pgrep -a -x Runner.Worker; sudo docker ps -
 
 What you want to see:
 - `pgrep` exit 1: no job is running.
-- No job container from the owner run, running or exited. Both jobs run in `container:` (`apply.yml@main:103-106`, `deploy.yml@main:37-41`).
+- No job container from the owner run, running or exited. Both jobs run in `container:` (`apply.yml@main:112-115`, `deploy.yml@main:37-41`).
 - No line in `/proc/locks` with the inode of `guard` or `execution.guard`. The inode is the last number of the `MAJ:MIN:INODE` field.
 - `execution.guard` either missing (the first release creates it, root-owned, 0660) or mode `660`. Another owner with another mode makes the release fail with `Execution guard group permissions changed` (`maintenance_lock.py:100-103`): stop and bring it to Ben.
 
@@ -126,7 +127,7 @@ If anything of the owner is still there, stop. The owner is not gone.
 
 Cleanup steps are `if: always()`, which do not run when the runner itself dies:
 - deploy writes `private_key.pem` and `.vault_pass` in the workspace and `~/.kube/config` in the container home (`deploy.yml@main:84-91`); it removes them at `:125-127`;
-- terraform's `plan.tfplan` holds prior state (`apply.yml@main:146-147`); it is removed at `:190-192`; `/tmp/kubeconfig` lives in the job container (`apply.yml@main:20,176`).
+- terraform's `plan.tfplan` holds prior state (`apply.yml@main:155-156`); it is removed at `:222-224`; `/tmp/kubeconfig` lives in the job container (`apply.yml@main:20,196-198`).
 
 Look for them by name only, never read them. `<work>` is the runner's work directory, shown in the failed run's checkout log (UNVERIFIED: not in any repo):
 
@@ -143,7 +144,7 @@ Look for them by name only, never read them. `<work>` is the runner's work direc
 Rules for every shape:
 - Reconcile **while the lock is still held**. Only after every uncertain effect is resolved may the original owner release (`maintenance-coordination.md:141-142`).
 - No GUI actions on VMs while you reconcile (`storage-safe-maintenance.md:32`).
-- Hold every merge and push to terraform, ansible, packer and apps, and every manual dispatch of a self-hosted workflow (2.2 list), until section 5 is done. The next deploy or apply takes the lock straight after a release, and the others ignore it.
+- Hold every merge and push to terraform, ansible, packer and apps, every close of a terraform PR, and every manual dispatch of a self-hosted workflow (2.2 list), until section 5 is done. The next deploy or apply takes the lock straight after a release, and the others ignore it.
 
 Read-only checks used below:
 - **[P]**: `qm list`, `qm status <id>` and `qm config <id>` on pve (a `pve` row).
@@ -245,9 +246,9 @@ Resume is in 5.2.
 
 ### 3.5 Dispatch failed after release (no lock held)
 
-- **What happened:** the `apply` job succeeded, then `trigger-ansible` failed or was cancelled (`apply.yml@main:194-208`).
+- **What happened:** the `apply` job succeeded, then `trigger-ansible` failed or was cancelled (`apply.yml@main:226-240`).
 - **Check:** section 2.1 shows `NO LOCK`. If a lock is shown, it is someone else's.
-- **Payload:** it is in the `trigger-ansible` step log, on the `client-payload:` line (`apply.yml@main:208`), for example `{"drained_nodes": []}` in terraform run 44822075349. Job outputs cannot be read back after the run, so the log is the only copy.
+- **Payload:** it is in the `trigger-ansible` step log, on the `client-payload:` line (`apply.yml@main:240`), for example `{"drained_nodes": []}` in terraform run 44822075349. Job outputs cannot be read back after the run, so the log is the only copy.
 - **By hand (Ben OK):** resend the original payload, unchanged, one quoted string per node:
   ```bash
   cat > /tmp/dispatch.json <<'JSON'
@@ -457,7 +458,7 @@ Rules for every resume:
 - **A terraform run (the failed one, or one that failed at Acquire behind it) may be rerun only if** no other `apply.yml` run printed "Graceful shutdown before Terraform" after that PR's `validate-and-plan` ran (`gh run list -R Starktastic-Homelab/terraform -w apply.yml`, then `--log` of each). A rerun shuts VMs down before Terraform checks the plan (3.4, Never). Otherwise open a fresh PR (Ben OK).
 - **Never rerun a drain-mode run while a node cordoned by a failed run is still cordoned.**
 - **Any uncordon after the release:** right before it, run 2.1 (expect `NO LOCK`) and the 2.2 in-flight check, with merges still held.
-- A failed or cancelled saved-plan run leaves `pr-<N>/` in the plan bucket: `cleanup` runs only on success (`apply.yml@main:210-217`). A fresh-PR resume leaves it there. There is no tool to remove it by hand (section 7).
+- A saved-plan run leaves `pr-<N>/` in the plan bucket when `check-conditions` or the apply failed or was cancelled, or when the run was cancelled before `cleanup` started (`apply.yml@main:247-250`); a failed `trigger-ansible` alone does not keep it. A fresh-PR resume leaves it there: the new PR's `cleanup` deletes only its own prefix (`:267`). For a stale plan, terraform `CLAUDE.md@main:25-27` says to open a new PR and delete the old prefix (Ben OK). There is no tool to remove it by hand (section 7).
 
 By shape:
 - **terraform 3.2 (nothing applied):**
@@ -480,7 +481,7 @@ By shape:
 - **3.5:** the dispatch was the resume. Watch the deploy run.
 - **ansible 3.6:** the one resume deploy from the rules above. With a fix commit, that is the fix's push run (it failed at Acquire), not the original.
 - **ansible 3.7:** the whole-run rerun in 3.7.
-- **Never use `workflow_dispatch` on `apply.yml` as a shortcut.** It plans and applies in one step, without review, and always dispatches (`apply.yml@main:47-50`, `maintenance_apply.py@main:103-104`, README `:105-106`). Use it only if Ben chooses it.
+- **Never use `workflow_dispatch` on `apply.yml` as a shortcut.** It plans and applies in one step, without review, and always dispatches (`apply.yml@main:49-52`, `maintenance_apply.py@main:103-104`, README `:106-107`). Use it only if Ben chooses it.
 
 ### 5.3 Done when
 
@@ -520,7 +521,7 @@ By shape:
 10. **Can a new attempt of a deploy run read the `kubeconfig-handoff` artifact an earlier attempt uploaded?** Matters only for 3.7 with `--failed`; 3.7 uses a whole-run rerun until then. Settle: GitHub docs.
 11. **How long does GitHub take to mark a run `completed` after its runner died?** Until then, 2.3's boot-time rule is the way past a reboot.
 12. **Should `i915-sriov-upgrade.yml` (and other self-hosted writers) take the maintenance lock?** Its reboot can kill a locked job (3.8). Ben decides.
-13. **Should a stale `pr-<N>/` plan be removed from the bucket after a fresh-PR resume, and with what tool?** A rerun of that old run would read it. Ben decides.
+13. **With what tool should a stale `pr-<N>/` plan be removed from the bucket after a fresh-PR resume?** terraform `CLAUDE.md@main:25-27` says to delete it by hand. A rerun of that old run would read it. Ben decides.
 14. **Can pve's `meta: ctime=` in `qm config` date a VM's creation**, as a KUBE-free way to tell old from new? Not proven from code.
 15. **Who held the lock on 09-29 and 09-30?** Deploys 36618663331 and 36767121240 failed at Acquire (per research, not re-checked). Not needed for this runbook, but it shows a hand-held lock blocked CI with no record of who held it. Settle: Codex-era notes, if any.
 16. **Should a hand release leave a receipt in `operations/`?** The role creates that directory as "durable operation evidence" (role `tasks/main.yml:62-68`), and the helper never writes there. Ben decides.

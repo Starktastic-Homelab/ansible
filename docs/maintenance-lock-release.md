@@ -4,7 +4,7 @@ Also linked from `maintenance-coordination.md` (failed operations). Revised 2026
 - **PIN** = ansible `887269798650e88fed791bb4f22a47bf50ad17be` (short `8872697`), the commit CI checked the lock helper out at until 2026-11-23. It is on `origin/codex/storage-maintenance` only. CI now checks the helper out from ansible `main` (terraform `apply.yml`, `validate-and-plan.yml`; ansible `deploy.yml`, `storage.yml`, `storage-expiry.yml`, `validate.yml`). Records either helper wrote read the same.
 - The release uses `scripts/maintenance_lock_op.sh` and its sibling `scripts/maintenance_lock.py`, both from one ansible `main` commit (4.1). Line cites `maintenance_lock.py:N` are that file on main. Main's helper is PIN's plus `execution.guard`; lines 1-82 are the same in both.
 - ansible `origin/main` = `1eab126`, terraform `origin/main` = `a8aff78` when this was written.
-- On 2026-12-06, after terraform #261 (terraform `origin/main` = `d265653`), every terraform `apply.yml`, `validate-and-plan.yml` and `drift.yml` cite, terraform `CLAUDE.md@main:25-27` and README `:96` and `:106-107` were set to that commit. The `maintenance_apply.py` cites and ansible's own `deploy.yml` cites were not updated; many are off.
+- On 2026-12-06 every line cite of a file in ansible, terraform, packer or apps was checked again and set to ansible `9b393ad`, terraform `d265653`, packer `0b6c4cc` and apps `04e19e7`. Section 3.9 and questions 18 and up were added then. Cites `storage.yml@main:N` and `storage-expiry.yml@main:N` are the workflow files, not the playbooks of the same names.
 
 Tested offline:
 - `scripts/tests/test_maintenance_lock_op.py` runs the script and the sibling helper as real processes against a temp root and a frozen schema-1 record in the format the PIN helper writes. It covers every exit code, hold then release at `held`, a held `guard` under `timeout` (exit 124, record unchanged, no process left), release refused while `execution.guard` is held, the NEW-record message, and the nonce never in any output. CI runs it (`validate.yml`).
@@ -24,14 +24,14 @@ Precedent: one failed-run lock has been released by hand. That was ansible deplo
 
 Use it when all of these are true:
 - `/var/lib/homelab-maintenance/operation.json` exists on VM300.
-- Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Both workflows set this (terraform `apply.yml@main:121`, ansible `deploy.yml@main:47`). The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
-- Its `stage` is `acquired`, `applying` or `recovering`. Those are the only stages CI writes (`maintenance_lock.py:135`; `maintenance_apply.py@main:152,161`). `held` means a person took it over: stop and find out who, unless your own `held-by-me` marker (4.4) is there.
+- Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Four workflows set this: terraform `apply.yml@main:121`, and ansible `deploy.yml@main:78`, `storage.yml@main:77` (when its `held_lock_owner` input is empty) and `storage-expiry.yml@main:40`. An ansible owner alone does not say which of the three ansible workflows holds the lock; the `operation` value (2.1) and the run's workflow name do. The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
+- Its `stage` is `acquired`, `applying` or `recovering`. Those are the only stages CI writes (`maintenance_lock.py:135`; `maintenance_apply.py@main:175,184`). `held` means a person took it over: stop and find out who, unless your own `held-by-me` marker (4.4) is there.
 - That run attempt has ended (failed or cancelled), and no process of it is left on VM300 (2.3).
 
 Do not use it:
-- **While the owning run is still running or queued.** Wait. A cancel is Ben's call and has a cost: it leaves the 3.4 or 3.6 mess (a deploy cut mid `helm upgrade` leaves `pending-*` releases, `deploy.yml@main:27-28`).
-- **Because the lock is old.** Age means nothing. The helper never takes over an old lock (`maintenance_lock.py:2`), and the docs forbid clearing one for its age or on a timer (ansible `maintenance-coordination.md:132`, terraform `storage-safe-maintenance.md:33-34`).
-- **To get a pipeline moving.** A release is the last step of a reconcile, not a bypass. Releasing does not authorize targeted applies or skipping the pipeline (terraform `storage-safe-maintenance.md:131-134`).
+- **While the owning run is still running or queued.** Wait. A cancel is Ben's call and has a cost: it leaves the 3.4 or 3.6 mess (a deploy cut mid `helm upgrade` leaves `pending-*` releases, `deploy.yml@main:58-59`).
+- **Because the lock is old.** Age means nothing. The helper never takes over an old lock (`maintenance_lock.py:2`), and the docs forbid clearing one for its age or on a timer (ansible `maintenance-coordination.md:155-156`, terraform `storage-safe-maintenance.md:33-34`).
+- **To get a pipeline moving.** A release is the last step of a reconcile, not a bypass. Releasing does not authorize targeted applies or skipping the pipeline (terraform `storage-safe-maintenance.md:135-138`).
 - **For a lock a person took by hand** (owner `claude-code/...`, `lab/...`). Whoever took it keeps their own owner and nonce files, and releases it with those. The script refuses those shapes, but a hand-made owner shaped like `a/b/1/1` would pass it: check the owner against `gh run view` (2.2).
 - **For a run that failed at "Acquire" with `FileExistsError: ... '/maintenance/operation.json'`.** That run holds nothing (`maintenance_lock.py:57`). Deal with it after the real holder is released (5.2).
 - **For a corrupt or empty record.** The helper refuses it with "Corrupt maintenance record; inspect manually without clearing it" (`maintenance_lock.py:74-75`). This runbook has no step that removes a record, corrupt or not. Bring it to Ben.
@@ -62,8 +62,13 @@ sudo python3 -I -c 'import json; d=json.load(open("/var/lib/homelab-maintenance/
 ```
 
 Write down `owner`, `operation`, `stage` and `created_at` (UTC, written at acquire, `maintenance_lock.py:137`).
-- Possible `operation` values: `ansible-deploy` (`deploy.yml@main:94`), and `terraform-normal`, `terraform-drain` or `terraform-destroy` (terraform `maintenance_apply.py@main:113`).
-- `instance` must equal `maintenance_runner_instance` (`roles/maintenance_runner/defaults/main.yml:2`; CI writes it at `apply.yml@main:120`, `deploy.yml@main:43`). If it is anything else, stop; `maintenance_lock_op.sh` refuses it too.
+- `operation` picks the section. CI writes seven values:
+  - `ansible-deploy` (`deploy.yml@main:125`): 3.6 and 3.7.
+  - `terraform-normal`, `terraform-drain` or `terraform-destroy` (the k3s call, terraform `maintenance_apply.py@main:118`): 3.2 to 3.4.
+  - `terraform-storage-normal` (the storage-root call of the same apply job: the same line, with `--chdir storage` from terraform `apply.yml@main:220`): not covered by 3.2 to 3.4. Facts in 3.9.
+  - `ansible-storage` (`storage.yml@main:253`) and `ansible-storage-expiry` (`storage-expiry.yml@main:124`): not covered by 3.6 or 3.7. Facts in 3.9.
+  - CI at these commits writes no other value. A lock that a person took by hand is not for this runbook (section 1). The code shows one such shape: the `storage.yml` workflow adopts a held lock only with owner `claude-code/storage-restore/<UTC ts>` and operation `storage-cutover:storage-restore` (`storage.yml@main:189,198`), and the apps migration tool wants `storage-cutover:<id>` (apps `scripts/storage/migrate_volume.py@main:165-167,214-215`).
+- `instance` must equal `maintenance_runner_instance` (`roles/maintenance_runner/defaults/main.yml:2`; CI writes it at `apply.yml@main:120`, `deploy.yml@main:74`). If it is anything else, stop; `maintenance_lock_op.sh` refuses it too.
 - If the read fails with a JSON error, the record is corrupt. Stop (section 1).
 - Stray `stage-<hex>.json` files are left over from an interrupted `advance` (`maintenance_lock.py:160-162`). They are harmless. Leave them.
 
@@ -78,7 +83,7 @@ gh run view <run_id> -R Starktastic-Homelab/<repo> --attempt <attempt> --log | t
 
 - Use `--log`, not `--log-failed`: a cancelled step is not `failure`, so `--log-failed` can show nothing.
 - `status` must be `completed`. Note the `event` and `headSha`.
-- For ansible, `repository_dispatch` means the run carried a payload, possibly `[]` (normal and destroy modes send `[]`, `maintenance_apply.py@main:124,168`; `deploy.yml@main:44-46`). Read it from the sender's `client-payload:` line (3.5).
+- For ansible, `repository_dispatch` means the run carried a payload, possibly `[]` (normal and destroy modes send `[]`, `maintenance_apply.py@main:129,194`; `deploy.yml@main:75-77`). Read it from the sender's `client-payload:` line (3.5).
 - Find the last step and the last command that ran (grep for the last `Run ` header). **The stage alone does not tell you how far the run got** (section 3).
 - `MAINTENANCE_OWNER` appears in the step's env block in the log. It must equal the record's `owner` exactly.
 
@@ -88,15 +93,21 @@ Check that nothing is in flight on the runner. Every repo here has self-hosted j
 for r in terraform ansible packer apps; do gh run list -R Starktastic-Homelab/$r --status in_progress; gh run list -R Starktastic-Homelab/$r --status queued; done
 ```
 
-Only `deploy.yml@main:93-105` and `apply.yml@main:201-220` use the lock. These jobs also run on `self-hosted` and ignore it (all `@main`, line of `runs-on`):
-- ansible: `i915-sriov-upgrade.yml:20` (reboots the Proxmox host, 3.8), `i915-acceptance.yml:39`, `csi-activation-preflight.yml:21`, `proxmox-backup.yml:16`, `proxmox-guest-startup.yml:17`, `ser2net.yml:16`, `validate.yml:98`;
-- packer: `build.yml:18`;
+Four workflows take the lock (all `@main`):
+- ansible `deploy.yml:124-136`, `storage.yml:242-270` and `storage-expiry.yml:114-140`;
+- terraform `apply.yml`, whose apply job can take it twice on a merged PR outside destroy mode: the k3s step (`:201-208`), then the storage step (`:211-220`).
+
+The two storage workflows also work on the runner before they look at the lock. `storage.yml` writes credentials and runs its gauges play (`storage.yml@main:108-115,154-163`), then looks (`:165-174`). `storage-expiry.yml` writes credentials and runs its preflight play (`storage-expiry.yml@main:71-78,88-111`), then looks (`:120-122`). While a lock is held, an hourly `storage.yml` run still does that work, then skips every later step but the cleanup (the `if` at `storage.yml@main:180-182`, `:214`, `:231-233`, `:244-247`, `:258`, `:269`; the cleanup at `:272-274`). Outside a backup window it warns first (`:165-174`). Inside one the warning step is skipped too (`:167`; `scripts/storage_ready.py@main:73-83`). The held lock fails no step, so the run can end green.
+
+These jobs also run on `self-hosted` and ignore the lock (all `@main`, line of `runs-on`):
+- ansible: `i915-sriov-upgrade.yml:20` (reboots the Proxmox host, 3.8), `i915-acceptance.yml:39`, `csi-activation-preflight.yml:21`, `proxmox-backup.yml:16`, `proxmox-guest-startup.yml:17`, `proxmox-workflow-dispatch.yml:18`, `proxmox-zfs-trim.yml:17`, `ser2net.yml:16`, `storage-bridge.yml:16`, `validate.yml:81`, and `deploy.yml:190` (the `storage-cutover-kubeconfig` job, which runs after `provision`);
+- packer: `build.yml:23,53,82` (three jobs);
 - terraform: `validate-and-plan.yml:54` (the plan job), `drift.yml:11` (daily 08:00 UTC, `:5`), `apply.yml:251` (the `cleanup` job; a PR closed without merging starts it too);
 - apps: `refresh.yaml:15`.
 
 ### 2.3 Check that no process of the owner is left
 
-A completed run in GitHub does not prove its container is gone. Main's helper, which CI and this release (4.1) both use, holds its `guard` flock only for the length of one helper call (`maintenance_lock.py:42-45`), so a dead job holds no flock. It also takes `execution.guard` for acquire, advance and release, again only for one call (`maintenance_lock.py:87-112`); if another process holds it, the call fails at once with `Maintenance execution is busy`. No CI path holds `execution.guard` across steps (nothing calls `execution()`). The PIN helper, used before 2026-11-23, had no execution mutex. Node retirement does call main's helper from the deploy checkout (`roles/k3s_node_retirement/tasks/main.yml@main:64-72,139-147`; enabled by `group_vars/all/proxmox_csi.yml@main:20`, though the role default `defaults/main.yml:3` and `maintenance-coordination.md:65` still say `false`), but only `verify`, which takes only `guard` (`maintenance_lock.py:141-143`).
+A completed run in GitHub does not prove its container is gone. Main's helper, which CI and this release (4.1) both use, holds its `guard` flock only for the length of one helper call (`maintenance_lock.py:42-45`), so a dead job holds no flock. It also takes `execution.guard` for acquire, advance and release, again only for one call (`maintenance_lock.py:87-112`); if another process holds it, the call fails at once with `Maintenance execution is busy`. No CI path holds `execution.guard` across steps (nothing calls `execution()`). The PIN helper, used before 2026-11-23, had no execution mutex. Node retirement does call main's helper from the deploy checkout (`roles/k3s_node_retirement/tasks/main.yml@main:64-72,139-147`; enabled by `group_vars/all/k3s_node_retirement.yml@main:4`, though the role default `defaults/main.yml:3` and `maintenance-coordination.md:88` still say `false`), but only `verify`, which takes only `guard` (`maintenance_lock.py:141-143`).
 
 Live-helper rows (read-only):
 
@@ -115,7 +126,7 @@ In Ben's shell, the same checks are `pgrep -a -x Runner.Worker; sudo docker ps -
 
 What you want to see:
 - `pgrep` exit 1: no job is running.
-- No job container from the owner run, running or exited. Both jobs run in `container:` (`apply.yml@main:112-115`, `deploy.yml@main:37-41`).
+- No job container from the owner run, running or exited. Both jobs run in `container:` (`apply.yml@main:112-115`, `deploy.yml@main:68-72`).
 - No line in `/proc/locks` with the inode of `guard` or `execution.guard`. The inode is the last number of the `MAJ:MIN:INODE` field.
 - `execution.guard` either missing (the first release creates it, root-owned, 0660) or mode `660`. Another owner with another mode makes the release fail with `Execution guard group permissions changed` (`maintenance_lock.py:100-103`): stop and bring it to Ben.
 
@@ -126,7 +137,7 @@ If anything of the owner is still there, stop. The owner is not gone.
 ### 2.4 Leftover secrets after a dead runner (runner death, SIGKILL, reboot)
 
 Cleanup steps are `if: always()`, which do not run when the runner itself dies:
-- deploy writes `private_key.pem` and `.vault_pass` in the workspace and `~/.kube/config` in the container home (`deploy.yml@main:84-91`); it removes them at `:125-127`;
+- deploy writes `private_key.pem` and `.vault_pass` in the workspace and `~/.kube/config` in the container home (`deploy.yml@main:115-122`); it removes them at `:156-158`;
 - terraform's `plan.tfplan` holds prior state (`apply.yml@main:155-156`); it is removed at `:222-224`; `/tmp/kubeconfig` lives in the job container (`apply.yml@main:20,196-198`).
 
 Look for them by name only, never read them. `<work>` is the runner's work directory, shown in the failed run's checkout log (UNVERIFIED: not in any repo):
@@ -142,36 +153,54 @@ Look for them by name only, never read them. `<work>` is the runner's work direc
 ## 3. Reconcile, by failure shape
 
 Rules for every shape:
-- Reconcile **while the lock is still held**. Only after every uncertain effect is resolved may the original owner release (`maintenance-coordination.md:141-142`).
+- Reconcile **while the lock is still held**. Only after every uncertain effect is resolved may the original owner release (`maintenance-coordination.md:164-165`).
 - No GUI actions on VMs while you reconcile (`storage-safe-maintenance.md:32`).
-- Hold every merge and push to terraform, ansible, packer and apps, every close of a terraform PR, and every manual dispatch of a self-hosted workflow (2.2 list), until section 5 is done. The next deploy or apply takes the lock straight after a release, and the others ignore it.
+- Hold every merge and push to terraform, ansible, packer and apps, every close of a terraform PR, and every manual dispatch of a self-hosted workflow (2.2 list), until section 5 is done. The next deploy, apply or storage run takes the lock straight after a release, and the others ignore it.
+- This hold does not stop the `storage.yml` and `storage-expiry.yml` workflows:
+  - The repo installs timers on the Proxmox host that dispatch them, hourly at :05 UTC and daily at 10:05 UTC (`group_vars/proxmox_hosts/workflow_dispatch.yml@main:5-13`; `roles/proxmox_workflow_dispatch/tasks/main.yml@main:103-112,147-155`, `templates/homelab-dispatch.sh.j2@main:8-13`). Both workflows also have a GitHub schedule (`storage.yml@main:42-43`, `storage-expiry.yml@main:18-19`).
+  - Both take the lock when no record exists (`storage.yml@main:249-254`, `storage-expiry.yml@main:120-125`). So after a release, the next storage run can be the one that takes the lock.
+  - Whether and how to hold them during a reconcile is open (question 20).
+- It does not stop the daily schedule of terraform `drift.yml` either (08:00 UTC, on the runner, `drift.yml@main:5,11`). That job takes no lock.
+- apps `renovate.json@main:6,28,41` turns Renovate auto-merge on. A merge is a push to apps `main`, which starts `refresh.yaml` on the runner (`refresh.yaml@main:4-5,15`). That job takes no lock. Whether a Renovate PR merges with nobody acting is UNVERIFIED (question 26).
+- 2.3 reads a `Runner.Worker` process as a running job. While one exists, the 2.3 `pgrep` check does not pass and the release script refuses with `RUNNER JOB ALIVE` (`maintenance_lock_op.sh@main:41-44`). That a running job always has one is UNVERIFIED (question 27). If it does, a storage, drift or refresh run that the hold does not stop trips both for the minutes it is on the runner.
+
+Which section, by `operation` (2.1):
+- `ansible-deploy`: 3.6 and 3.7.
+- `terraform-normal`, `terraform-drain`, `terraform-destroy`: 3.2 to 3.4.
+- `terraform-storage-normal`: not covered by 3.2 to 3.4. Facts in 3.9.
+- `ansible-storage`, `ansible-storage-expiry`: not covered by 3.6 or 3.7. Facts in 3.9.
+- 3.8 (a host reboot) goes by boot time, not by `operation`. Its pointer to 3.4 or 3.6 holds for the first two rows only. The two "Facts in 3.9" rows stay not covered after a reboot.
+- No record (2.1 shows `NO LOCK`): 3.5 (a terraform run whose `apply` job succeeded and whose dispatch failed) or 3.7 (a deploy that failed after Release). A terraform run whose k3s step applied and whose storage step then failed is neither. It is not covered (3.5 "Not this shape", 3.9).
+- "Facts in 3.9" is not a reconcile. For those three operations this runbook alone never makes the first line of section 4 ("Only after section 3 is done for the shape") true (3.9).
 
 Read-only checks used below:
 - **[P]**: `qm list`, `qm status <id>` and `qm config <id>` on pve (a `pve` row).
-- **KUBE**: `k3s kubectl <args>` as root on the master, through a `pve` row running `qm guest exec 200 --timeout 60 -- k3s kubectl <args>` with row timeout 90 (Part 1 convention; storage-migration `part-4.md:27-28`). The k3s VMs are 200 (master), then 201-202 (workers) (terraform `variables.tf@main:23-27` default 200, not overridden in `terraform.tfvars`; `main.tf@main:25,58`; `terraform.tfvars:1,5`).
+- **KUBE**: `k3s kubectl <args>` as root on the master, through a `pve` row running `qm guest exec 200 --timeout 60 -- k3s kubectl <args>` with row timeout 90 (Part 1 convention; storage-migration `part-4.md:27-28`). The k3s VMs are 200 (master), then 201-202 (workers) (terraform `variables.tf@main:23-27` default 200, not overridden in `terraform.tfvars`; `main.tf@main:25,57`; `terraform.tfvars:1,5`).
 - Nodes: `KUBE get nodes -o wide`. A cordon shows as `SchedulingDisabled`.
 - Pods: `KUBE get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded`. The `!` is not `$`, so it is safe.
 - ArgoCD: `KUBE -n argocd get applications`.
 
 ### 3.1 How terraform moves the lock
 
+This list describes the k3s call. The same job can then run the script again for the storage root (`apply.yml@main:211-220`; 3.9).
+
 `maintenance_apply.py@main`:
-- acquire (`:113`);
-- then `terraform init`, plan and show (`:127-132`);
-- wwn guard: on refusal it releases itself (`:133-136`); an acknowledged run prints `::warning::Acknowledged:` and goes on (`:137-138`);
-- drain mode only: `get nodes`, then cordon all nodes, then drain all nodes, workers before masters (`:139-151`);
-- `advance acquired -> applying` (`:152`);
-- graceful shutdown of the VMs the plan deletes, by vmid (`:153`, `:30-47`, `:65-83`), which sits **outside** the `try`;
-- destroy or apply (`:154-157`), with `restart_vms` on any exception (`:158-160`);
-- `advance applying -> recovering` (`:161`);
-- release (`:162`);
-- only then write `has_changes` and `drained_nodes` (`:165-168`).
+- acquire (`:118`);
+- then `terraform init`, plan and show (`:132-137`);
+- wwn guard: on refusal it releases itself (`:138-141`); an acknowledged run prints `::warning::Acknowledged:` and goes on (`:142-143`);
+- drain mode only: `get nodes`, then cordon all nodes, then drain all nodes, workers before masters (`:162-174`);
+- `advance acquired -> applying` (`:175`);
+- graceful shutdown of the VMs the plan deletes, by vmid (`:176`, `:31-48`, `:66-84`), which sits **outside** the `try`;
+- destroy or apply (`:177-180`), with `restart_vms` on any exception (`:181-183`);
+- `advance applying -> recovering` (`:184`);
+- release (`:185`);
+- only then write `has_changes` and `drained_nodes` (`:188-194`).
 
-There is no `finally` around this. Every failure or cancel after acquire keeps the lock, except the wwn refusal.
+There is no `finally` around this. Every failure or cancel after acquire keeps the lock, except two refusals, which release it first: the wwn refusal (`:139-141`) and the clone-source refusal (`:158-161`). The clone-source check runs when the plan creates a `proxmox_virtual_environment_vm` (`:144-146`), a type only the storage root has (terraform `storage/main.tf@main:5`; the k3s root's only resource is `proxmox_vm_qemu`, `modules/vm/main.tf@main:8`).
 
-The nonce lives only in process memory (`:113-115`). After a failure it exists only in `operation.json`.
+The nonce lives only in process memory (`:118-120`). After a failure it exists only in `operation.json`.
 
-kubectl output is not captured (`run()` at `:120-122`), so cordon and drain lines reach the Actions log.
+kubectl output is not captured (`run()` at `:125-127`), so cordon and drain lines reach the Actions log.
 
 ### 3.2 terraform failed before drain (stage `acquired`)
 
@@ -192,8 +221,8 @@ The log's last command is a `kubectl cordon <node>` or a `kubectl drain <node>`.
   - A drain failed: **every** node is cordoned, the earlier nodes are drained, and one node is partly drained.
   - Nothing is applied, because `advance` never ran.
 - **The lost list:**
-  - `drained_nodes` was only in memory. It is written after release (`:165-168`), so it is gone.
-  - A later drain run skips nodes that are already cordoned (`:146-147`), so ansible would never uncordon them.
+  - `drained_nodes` was only in memory. It is written after release (`:188-194`), so it is gone.
+  - A later drain run skips nodes that are already cordoned (`:169-170`), so ansible would never uncordon them.
   - Rebuild the list from the log: every node with a `cordon` line that is not "already cordoned". The exact kubectl wording is UNVERIFIED.
   - Nodes that were cordoned before the run must stay cordoned.
 - **Check:** `KUBE get nodes`, and the pods and ArgoCD checks above.
@@ -205,40 +234,40 @@ The log's last command is a `kubectl cordon <node>` or a `kubectl drain <node>`.
 
 ### 3.4 terraform failed during or after apply (stage `applying`, or `recovering`)
 
-The log shows "Graceful shutdown before Terraform: ..." (`:77`), then a terraform destroy or apply error, or a cancel.
+The log shows "Graceful shutdown before Terraform: ..." (`:78`), then a terraform destroy or apply error, or a cancel.
 
 **Possible states:**
-- **Killed in graceful shutdown** (`:153`, outside the `try`). Target VMs can be shut down with **no restart**.
+- **Killed in graceful shutdown** (`:176`, outside the `try`). Target VMs can be shut down with **no restart**.
 - **Apply failed:**
-  - `restart_vms` tried `POST .../status/start` by vmid (`:88-97`). This is best effort.
-  - It may boot a half-built replacement that reused the vmid (`:86-87`).
-  - Fresh guests have no k3s (`:163`).
+  - `restart_vms` tried `POST .../status/start` by vmid (`:89-98`). This is best effort.
+  - It may boot a half-built replacement that reused the vmid (`:87-88`).
+  - Fresh guests have no k3s (`:186`).
 - **Destroy mode where destroy succeeded and apply failed:** the VMs are gone.
 - **SIGKILL, runner death or host reboot:** no restart. VMs may be stopped, deleted or half-created. State may not be saved: the backend has no state locking (README `:96`). UNVERIFIED. Do 2.4.
 - **Drain mode:** add everything from 3.3. All nodes are cordoned, and the list is lost.
-- **Stage `applying`, but the log shows apply complete:** the run died at `:161`. Treat it like `recovering`.
-- **`recovering`:** the apply succeeded but the release failed (`:162`). VMs are fine. No `GITHUB_OUTPUT` was written and no dispatch was sent.
+- **Stage `applying`, but the log shows apply complete:** the run died at `:184`. Treat it like `recovering`.
+- **`recovering`:** the apply succeeded but the release failed (`:185`). VMs are fine. No `GITHUB_OUTPUT` was written and no dispatch was sent.
 
 **Check:**
 - [P] `qm list`; `qm status 200`, `201` and `202`; and `qm config <id>` (`name`, `smbios1`, disks) for every vmid in the plan.
-- KUBE may be dead here. The only route is VM 200 (`terraform.tfvars@main:1` has one master), and with `rebuild_workers_with_control_plane = true` (`terraform.tfvars@main:29`) a control-plane replace takes every node. If KUBE does not answer, use [P] only: `qm list`, `qm config 200|201|202`, and `qm guest exec <id> --timeout 30 -- systemctl is-active k3s k3s-agent` (row timeout 60).
+- KUBE may be dead here. The only route is VM 200 (`terraform.tfvars@main:1` has one master), and with `rebuild_workers_with_control_plane = true` (`terraform.tfvars@main:36`) a control-plane replace takes every node. If KUBE does not answer, use [P] only: `qm list`, `qm config 200|201|202`, and `qm guest exec <id> --timeout 30 -- systemctl is-active k3s k3s-agent` (row timeout 60).
 - If KUBE answers: `KUBE get nodes -o custom-columns=NAME:.metadata.name,UUID:.status.nodeInfo.systemUUID,UNSCHED:.spec.unschedulable`, and compare `UUID` with `smbios1` to tell an old VM from a fresh one. A fresh guest has no k3s, so it has no Node yet.
 - Pods and ArgoCD, as above, when KUBE answers.
 - Do not read terraform state. Get the plan shape from the failed run's log, or from the next PR's plan comment.
 
 **Before any `qm start` of an old VM, check its disks and stop on any doubt:**
-- If the log has `::warning::Acknowledged:` (`:138`), the in-place update may have rewritten CSI slots without `wwn=` (`csi_wwn_guard.py@main:4-8`; `storage-safe-maintenance.md@main:67-73`). Every CSI `scsiN:` line in its `qm config` must still carry `wwn=`. If not, restore as `storage-safe-maintenance.md@main:84-87` says (Ben OK) before it boots.
-- No `vm-9999-*` or other retained volume in its `qm config` may also appear in another VM's `qm config`. Two VMs on one volume is two writers (`storage-safe-maintenance.md@main:133-134`).
+- If the log has `::warning::Acknowledged:` (`:143`), the in-place update may have rewritten CSI slots without `wwn=` (`csi_wwn_guard.py@main:4-8`; `storage-safe-maintenance.md@main:71-77`). Every CSI `scsiN:` line in its `qm config` must still carry `wwn=`. If not, restore as `storage-safe-maintenance.md@main:88-91` says (Ben OK) before it boots.
+- No `vm-9999-*` or other retained volume in its `qm config` may also appear in another VM's `qm config`. Two VMs on one volume is two writers (`storage-safe-maintenance.md@main:137-138`).
 
 **By hand, each one Ben OK, and only after Ben has read the log:**
 - `qm start <id>` for an **old** VM the run left stopped, after the disk check above. Do not start a half-built replacement unless Ben decides to.
-- In drain mode, rebuild the list as in 3.3 and **write it down** while the lock is held. Then, still under the lock, uncordon each node on the list that survived (old VM, `Ready`) and that the failed run's plan did not replace (the plan's VM list is in its log, "Graceful shutdown before Terraform: ...", `:77`). Leave the others for 5.2.
-- Nodes that will be replaced need no uncordon: a recreated Node starts schedulable, because deploy's retirement deletes the stale Node first (`k3s.yml@main:70-83`; `maintenance-coordination.md@main:56-59`). Check that after the resume deploy (5.2).
+- In drain mode, rebuild the list as in 3.3 and **write it down** while the lock is held. Then, still under the lock, uncordon each node on the list that survived (old VM, `Ready`) and that the failed run's plan did not replace (the plan's VM list is in its log, "Graceful shutdown before Terraform: ...", `:78`). Leave the others for 5.2.
+- Nodes that will be replaced need no uncordon: a recreated Node starts schedulable, because deploy's retirement deletes the stale Node first (`k3s.yml@main:81-94`; `maintenance-coordination.md@main:80-82`). Check that after the resume deploy (5.2).
 
 **Ben OK:** the release.
 
 **Never:**
-- "Re-run" the failed run. Before Terraform even looks at the plan, a rerun takes the lock again, re-cordons and re-drains every node in drain mode (and computes `drained_nodes` as `[]`, because they are all cordoned already, `:146-147`), and shuts down the old plan's target vmids again (`:153`). Those vmids can now be the new VMs. Then it either fails on a stale plan (which runs `restart_vms`, `:158-160`, and holds the lock again), or, if state was not saved, re-runs the replace against half-built VMs.
+- "Re-run" the failed run. Before Terraform even looks at the plan, a rerun takes the lock again, re-cordons and re-drains every node in drain mode (and computes `drained_nodes` as `[]`, because they are all cordoned already, `:169-170`), and shuts down the old plan's target vmids again (`:176`). Those vmids can now be the new VMs. Then it either fails on a stale plan (which runs `restart_vms`, `:181-183`, and holds the lock again), or, if state was not saved, re-runs the replace against half-built VMs.
 - Run targeted applies.
 - Dispatch ansible by hand after a failed replace (draft 5.13 D50(i) step 1).
 
@@ -247,6 +276,7 @@ Resume is in 5.2.
 ### 3.5 Dispatch failed after release (no lock held)
 
 - **What happened:** the `apply` job succeeded, then `trigger-ansible` failed or was cancelled (`apply.yml@main:226-240`).
+- **Not this shape:** a dispatch is also not sent when the k3s step applied changes and the storage step of the same job then failed or was cancelled (`apply.yml@main:173-174`). Then `trigger-ansible` did not run (`apply.yml@main:229-231`), so its log has no `client-payload:` line. The lock is then free, or that run holds it with operation `terraform-storage-normal`, or another run has taken it since. 2.1 shows the owner: a lock with that run's own owner is this case, not the "someone else's" of the check below. The 5.2 rerun rule does not allow a rerun of that run: its k3s step applied, so its log has a `Graceful shutdown` line (5.2, "The marker"). That shape is not covered here: see 3.9 and question 18.
 - **Check:** section 2.1 shows `NO LOCK`. If a lock is shown, it is someone else's.
 - **Payload:** it is in the `trigger-ansible` step log, on the `client-payload:` line (`apply.yml@main:240`), for example `{"drained_nodes": []}` in terraform run 44822075349. Job outputs cannot be read back after the run, so the log is the only copy.
 - **By hand (Ben OK):** resend the original payload, unchanged, one quoted string per node:
@@ -257,44 +287,70 @@ Resume is in 5.2.
   gh api -X POST repos/Starktastic-Homelab/ansible/dispatches --input /tmp/dispatch.json
   ```
   Use the exact names from the log; for an empty list, use `"drained_nodes":[]`. The dispatched deploy runs ansible `main` as it is now.
-- **Never:** rerun drain or apply to rebuild the list (`storage-safe-maintenance.md:27-29`, `maintenance-coordination.md:60-62`).
+- **Never:** rerun drain or apply to rebuild the list (`storage-safe-maintenance.md:27-29`, `maintenance-coordination.md:83-85`).
 - Re-running only the failed `trigger-ansible` job may reuse the apply outputs. That is UNVERIFIED. If it does not, it reruns `apply` (see 3.4, Never). Do not use it until it is settled.
 
 ### 3.6 ansible deploy failed before Release (stage always `acquired`)
 
-- **Why the lock stays:** deploy never advances (`deploy.yml@main:93-105`), and Release has no `if:`, so any failure after Acquire keeps the lock by design. The step log shows how far it got.
+- **Why the lock stays:** deploy never advances (`deploy.yml@main:124-136`), and Release has no `if:`, so any failure after Acquire keeps the lock by design. The step log shows how far it got.
 - **Find the play:** look up the last play in `k3s.yml@main`:
-  - "Wait for SSH" (`:2-15`): no change.
-  - "Initialize k3s cluster", "Join additional masters" (`:17-66`): control plane may be half-done.
-  - "Retire verified replaced worker Nodes" (`:70-83`): live (retirement is enabled, 2.3). Stale Node objects may be deleted.
-  - "Join workers" (`:85-94`): agents may be half-installed.
-  - "Recover nodes drained by Terraform" (`:98-143`): **drained nodes stay cordoned**.
-  - "Bootstrap cluster" (`:145-155`): nodes are already uncordoned; ArgoCD or helm may be half-applied.
+  - "Wait for SSH" (`:13-26`): no change.
+  - "Initialize k3s cluster", "Join additional masters" (`:28-77`): control plane may be half-done.
+  - "Retire verified replaced worker Nodes" (`:81-94`): live (retirement is enabled, 2.3). Stale Node objects may be deleted.
+  - "Join workers" (`:96-105`): agents may be half-installed.
+  - "Recover nodes drained by Terraform" (`:109-154`): **drained nodes stay cordoned**.
+  - "Bootstrap cluster" (`:156-166`): nodes are already uncordoned; ArgoCD or helm may be half-applied.
   - The role internals behind these effects were not read.
 - **Check:**
   - `KUBE get nodes`, pods, ArgoCD.
-  - Helm stuck releases (the warning is at `deploy.yml@main:27-28`): `KUBE get secret -A -l owner=helm,status=pending-upgrade`, then the same with `pending-install` and `pending-rollback`.
-- **Know where the cause lives.** A rerun runs the run's own SHA: `deploy.yml@main:54` checks out with no `ref`. So:
+  - Helm stuck releases (the warning is at `deploy.yml@main:58-59`): `KUBE get secret -A -l owner=helm,status=pending-upgrade`, then the same with `pending-install` and `pending-rollback`.
+- **Know where the cause lives.** A rerun runs the run's own SHA: `deploy.yml@main:85` checks out with no `ref`. So:
   - Cause outside the ansible repo (runner resources, a transient error): no commit is needed.
   - Cause needs an ansible commit: merge the fix while the lock is held (Ben OK; this one merge is the exception to the hold). Its push deploy fails at Acquire (`maintenance_lock.py:57`), which is expected and holds nothing. Do not rerun the original run: it would run the unfixed code.
-- Whether a full rerun of `k3s.yml` is safe after every play's failure is UNVERIFIED: the docs only say retirement is a no-op on an unchanged generation (`maintenance-coordination.md:66-68`), and the 11-06 precedent covers one failure in "Run K3s Playbook". Bring the failed play to Ben before the resume.
+- Whether a full rerun of `k3s.yml` is safe after every play's failure is UNVERIFIED: the docs only say retirement is a no-op on an unchanged generation (`maintenance-coordination.md:89-91`), and the 11-06 precedent covers one failure in "Run K3s Playbook". Bring the failed play to Ben before the resume.
 - **Dispatched runs:**
-  - The payload is only on that run. A later push or manual run uses `[]` and never uncordons (`deploy.yml@main:44-46`).
+  - The payload is only on that run. A later push or manual run uses `[]` and never uncordons (`deploy.yml@main:75-77`).
   - Keep the run's `drained_nodes` from the terraform run log (3.5).
 - **Ben OK:** the release.
 - **Never:** run `ansible-playbook` by hand against the cluster to "finish" a deploy.
 
 ### 3.7 ansible deploy failed after Release (no lock held)
 
-- **What happened:** `Encrypt kubeconfig`, `Upload` or the `handoff` job failed (`deploy.yml@main:110-150`). The cluster is deployed, but `KUBECONFIG_RAW` was not rewritten.
+- **What happened:** `Encrypt kubeconfig`, `Upload` or the `handoff` job failed (`deploy.yml@main:141-181`). The cluster is deployed, but `KUBECONFIG_RAW` was not rewritten.
 - **Check:** 2.1 shows `NO LOCK`.
-- **Resume (Ben OK):** `gh run rerun <run_id> -R Starktastic-Homelab/ansible` (the whole run). It takes the lock again and runs all of `k3s.yml`. Do not use `--failed` here: if only `handoff` failed it reruns `handoff` alone, and the artifact it needs is kept 1 day (`deploy.yml@main:123`); whether a new attempt can read it is UNVERIFIED.
+- **Resume (Ben OK):** `gh run rerun <run_id> -R Starktastic-Homelab/ansible` (the whole run). It takes the lock again and runs all of `k3s.yml`. Do not use `--failed` here: if only `handoff` failed it reruns `handoff` alone, and the artifact it needs is kept 1 day (`deploy.yml@main:154`); whether a new attempt can read it is UNVERIFIED.
 - For a dispatched run, send the 3.5 dispatch with its payload instead.
 
 ### 3.8 Killed by a host reboot
 
 - **Signs:** pve's boot time (2.3) is later than the record's `created_at`. One known cause: `i915-sriov-upgrade.yml` runs on `self-hosted` with no lock (`i915-sriov-upgrade.yml@main:18-27`), and its play schedules `shutdown -r +1` (`roles/i915_sriov/handlers/main.yml@main:20-26`, on by default, `defaults/main.yml@main:27`, `tasks/main.yml@main:285-287`). A job the runner starts in that minute dies in the reboot. Look for an `i915-sriov-upgrade` run that ended just before `created_at`.
 - **Reconcile:** like 3.4 (or 3.6 for deploy) with no restart. The k3s VMs come back only by their own onboot setting (`modules/vm/main.tf@main:16`), after VM 100 (`group_vars/proxmox_hosts/guest_startup.yml@main:7-8`). Do 2.4.
+
+### 3.9 Not covered here: the storage root and the storage workflows
+
+Facts only. This runbook has no reconcile or resume steps for these three operations. The release script does not test `operation`: it reads only `owner` and `nonce` from the record (`maintenance_lock_op.sh@main:70-71`), and the helper wants only a non-empty string (`maintenance_lock.py:70-71`). So `verify ok` (4.3) does not show that this runbook covers the lock. Section 4 starts with "Only after section 3 is done for the shape". Section 3 has no steps for these operations, so this runbook alone never makes that line true for them. What comes before a release of such a lock is not in this runbook. For the two ansible operations it is in the apps runbook that sent the reader here. For a failed storage apply, apps `storage-vm-rebuild.md` has some text and the rest is open. Both are below.
+
+**terraform, operation `terraform-storage-normal`:**
+- **When:** on a merged PR outside destroy mode, never on a manual dispatch, in the step after the k3s step of the same job (`apply.yml@main:211-220`, `if` at `:213`). Both steps use one owner (`apply.yml@main:121`).
+- **What it runs:** normal mode, from the saved plan in `storage/` (`apply.yml@main:220`; `maintenance_apply.py@main:105-107`, `:127`). It makes no plan (`:135-136`) and no drain (`:162`). The wwn guard cannot fire: it reads only `proxmox_vm_qemu` (`csi_wwn_guard.py@main:22`), a type the storage root does not have (terraform `storage/main.tf@main:1,5`). The clone-source guard can fire, and its refusal releases the lock (`maintenance_apply.py@main:144-161`).
+- **VMs:** the script shuts down and starts no VM in this call. It targets only `proxmox_vm_qemu` (`maintenance_apply.py@main:38-41`), so the list is empty. When the storage plan has changes, the step's log line reads "Graceful shutdown before Terraform: none" (`:78`). With no changes the call prints no such line (`:131`). What `terraform apply` itself does to the storage VM is UNVERIFIED (question 18).
+- **Stage `acquired`:** this call ran no `terraform apply` (`maintenance_apply.py@main:175` comes before `:180`). Either the plan had no changes and the call ended before its release was done (`:131`, `:185`), or the call failed or was cut before or inside the advance at `:175`, for example in `terraform init` or `show` (`:132`, `:137`). An interrupted advance leaves the old record (`maintenance_lock.py:159-162`).
+- **Stage `applying`:** `terraform apply plan.tfplan` in `storage/` (`maintenance_apply.py@main:180`) may have started, failed, been cut or finished. If it finished, the call died at `:184`.
+- **Stage `recovering`:** the storage apply finished and the call ended before its release was done (`maintenance_apply.py@main:184-185`).
+- **The k3s call ran first and may have applied.** No stage of this lock shows it. Read the k3s step's log ("Acquire ownership and execute infrastructure operation", `apply.yml@main:201`), not the storage step's, which can hold its own `none` line: a `Graceful shutdown` line in the k3s step means that call reached its apply (5.2). Or read the plan run that uploaded the PR's plan, which prints "Plan generated with Exit Code: <n>" for the k3s root (`validate-and-plan.yml@main:98`): 2 means the k3s plan had changes (`maintenance_apply.py@main:116`).
+- **No dispatch was sent** in any of these cases: `trigger-ansible` needs a successful `apply` job (`apply.yml@main:229-231`). No log line prints its values (`maintenance_apply.py@main:188-194`). `has_changes` is true when the k3s plan's exit code was 2 (`:116`, `:193`). `drained_nodes` is `[]` outside drain mode (`:129`, `:162`). In drain mode only the cordon and drain lines are in the log, as in 3.3. The operation does not show the mode: in a drain-mode PR the storage call still runs with `--mode normal` (`apply.yml@main:220`).
+- **Saved plans:** `storage/plan.tfplan` and `storage/plan.exitcode`, under `pr-<N>/storage/` in the plan bucket (`validate-and-plan.yml@main:166-176`; `apply.yml@main:161-171` downloads all of `pr-<N>/`).
+- Sections 3.2 to 3.4 and the terraform shapes in 5.2 ("By shape") were written for the k3s call and do not cover this lock. The rerun rule in 5.2 ("Rules for every resume") still holds for this run: if either step's log has a `Graceful shutdown` line, or the lock was left at `applying` or `recovering`, that rule does not allow a rerun.
+- apps `docs/runbooks/storage-vm-rebuild.md@main:176-178` ("Undo") has text for a storage apply that fails with the lock held at `applying`. It says to read the apply log first, to release only with Ben's OK, and that the fix is a new terraform PR. The same list has a row for a clone check that refuses (`:174-175`) and a row for a delete that failed and left the old VM stopped (`:179`). The same file says that bpg hard-stops the storage VM before the destroy (`:39-40`). apps `docs/runbooks/storage-vm-growth.md@main:73-74` says that a stale disk `size` in a terraform PR fails, that a larger one fails too, and that the config is unchanged either way (a lab test). These are docs and lab notes, not code. Neither file links here. See question 18.
+
+**ansible, operations `ansible-storage` (the `storage.yml` workflow) and `ansible-storage-expiry` (the `storage-expiry.yml` workflow):**
+- **Owner:** the same shape as a deploy, `Starktastic-Homelab/ansible/<run_id>/<attempt>` (`storage.yml@main:77`, `storage-expiry.yml@main:40`).
+- **Stage:** always `acquired`. Neither workflow advances (lock steps at `storage.yml@main:242-270`, `storage-expiry.yml@main:114-140`).
+- **While a record exists:** a run takes no lock (`storage.yml@main:165-174,249-251`; `storage-expiry.yml@main:120-122`).
+- **A run that fails after its lock step keeps the lock.** The release step has no `always()` (`storage.yml@main:267-270`, `storage-expiry.yml@main:137-140`). A run that fails before its lock step holds nothing: only that step takes the lock (`storage.yml@main:253`, `storage-expiry.yml@main:124`).
+- **What starts them:** the pve timers and the GitHub schedules (section 3 rules), and a manual dispatch (`storage.yml@main:8`, `storage-expiry.yml@main:8`). The `storage.yml` workflow also starts on the `storage-changed` dispatch from apps (`storage.yml@main:38-39`; apps `.github/workflows/storage-dispatch.yaml@main:18-22`) and on a push to storage paths (`storage.yml@main:45-55`).
+- **An adopted lock:** a `storage.yml` run dispatched with `held_lock_owner` adopts a person's restore lock and reconciles under it (`storage.yml@main:178-208,257-258`). It never takes or releases that lock (`:246`, `:269`). The record keeps the person's owner, `claude-code/storage-restore/<UTC ts>` (`:189`), which the release script refuses (`NOT A CI OWNER`, `maintenance_lock_op.sh@main:29-31`).
+- This runbook has no reconcile steps for these holders. The apps runbooks cover the storage flows and send the release here: apps `docs/runbooks/storage-vm-bootstrap.md`, `storage-vm-crashed-create.md`, `storage-vm-cutover.md`, `storage-vm-expiry.md`, `storage-vm-fencing.md` and `storage-vm-restore.md`. Each asks for Ben's OK for the release. What comes before the release is in that runbook, not here. Three more describe a kept storage lock and do not link here: apps `storage-vm-growth.md`, `storage-vm-rebuild.md` and `pve-planned-reboot.md`. Two of the six (`storage-vm-crashed-create.md`, `storage-vm-expiry.md`) say the owner shape and the stage match 3.6. Both do match. The play list and the resume in 3.6 do not carry over: they are for `k3s.yml`. See question 19.
 
 ## 4. Release
 
@@ -321,7 +377,7 @@ fi
 - Stop if `on main` is not printed. Unmerged code was not reviewed.
 - Take both files from the same commit. The script's test runs it against that commit's helper only.
 - The hashes come from the commit, not from this page. VM300 must print the same two (last row below, or Route B's `sha256sum`).
-- This is main's helper, not the PIN. It reads and writes the same schema-1 record, takes the same `guard`, and adds `execution.guard` (`maintenance_lock.py:83-127`, `:132`, `:147`, `:156`), so a release also refuses while another process holds execution.
+- This is main's helper, not the PIN. It reads and writes the same schema-1 record, takes the same `guard`, and adds `execution.guard` (`maintenance_lock.py:83-126`, `:132`, `:147`, `:156`), so a release also refuses while another process holds execution.
 
 **Route A, the live helper (root over QGA, `/root/lock-release`).** Build the rows file, then run it through `live.py`:
 
@@ -386,7 +442,7 @@ Why it is shaped like this:
 - There is no stage list: `verify --stage` refuses any stage the record does not hold (`maintenance_lock.py:78-79`), including an empty one. Only `held` is special, through the marker. terraform's stages live in terraform `maintenance_apply.py`.
 - The owner-process check reads every `/proc/<pid>/environ` for `MAINTENANCE_OWNER=<owner>`, before the script sets that variable itself. An unreadable or vanished entry counts as clear; as root only a vanished pid is unreadable. It does not replace the `docker ps -a` check in 2.3.
 - The owner needs no quoting: owners match `[a-zA-Z0-9_./:-]` (`maintenance_lock.py:130`).
-- `HOMELAB_RUNNER_INSTANCE` is VM300's own `/sys/class/dmi/id/product_uuid`, lowercased: the value `roles/maintenance_runner/tasks/main.yml:5` checks against the reviewed instance. Every call checks it against `runner-instance` (`maintenance_lock.py:29-31`), and the record's `instance` must match it. Never create a second marker to get past a mismatch (`maintenance-coordination.md:144-145`).
+- `HOMELAB_RUNNER_INSTANCE` is VM300's own `/sys/class/dmi/id/product_uuid`, lowercased: the value `roles/maintenance_runner/tasks/main.yml:5` checks against the reviewed instance. Every call checks it against `runner-instance` (`maintenance_lock.py:29-31`), and the record's `instance` must match it. Never create a second marker to get past a mismatch (`maintenance-coordination.md:167-168`).
 - The root is fixed at `/var/lib/homelab-maintenance` (the role's `maintenance_runner_root`; the test ties the two). The helper's default is the container path `/maintenance` (`maintenance_lock.py:169`).
 - Test hooks: `LOCK_OP_TEST_ROOT`, `LOCK_OP_TEST_INSTANCE_FILE` and `LOCK_OP_TEST_WORKER` are read only when the script is not root. As root it ignores them and sets a fixed `PATH`. Not as root, it refuses unless `LOCK_OP_TEST_ROOT` is set, so a run without `sudo` can never report `NO LOCK` for a directory it cannot read. So in production no environment value changes the root, the instance or the runner check. A source test pins the fixed `PATH` and keeps every hook inside the non-root branch.
 - It runs as root on both routes, so group membership does not matter. `hold` written by root keeps the group: `_write` sets 0660 (`maintenance_lock.py:56-59`) in the setgid 2770 directory (role `tasks/main.yml@main:21-27`).
@@ -413,7 +469,7 @@ Expect `verify ok: ...`. Stop on any other output. Examples:
 - `Maintenance execution is busy` (another process holds `execution.guard`; check `/proc/locks`, 2.3). The dry check never sees this: `verify` takes only `guard` (`maintenance_lock.py:141-143`), so it first shows at 4.4 or 4.5. The 2.3 `/proc/locks` check is what covers it before then. Also `Invalid maintenance execution guard`, `Execution guard group permissions changed` (`maintenance_lock.py:99-107`);
 - `pgrep failed`, `grep failed`, `not root: run it with sudo`;
 - `Invalid maintenance guard`, `Maintenance guard group permissions changed`, `Maintenance directory must exist without symlink components`, `Expected a regular maintenance file` (`maintenance_lock.py:20,28,37,41`; a symlinked `operation.json` gives the last);
-- `Missing or mismatched runner instance; check the host bind mount` (`maintenance_lock.py:31`). Never "fix the marker" (`maintenance-coordination.md:144-145`).
+- `Missing or mismatched runner instance; check the host bind mount` (`maintenance_lock.py:31`). Never "fix the marker" (`maintenance-coordination.md:167-168`).
 
 **Timeouts (Route A):**
 - `exit None` (no exit code) means the outcome is unknown: `qm` stopped waiting, and the guest process may still be running (UNVERIFIED on real QGA). Re-run the 2.1 read. Never resend a `hold` or `release`.
@@ -422,9 +478,9 @@ Expect `verify ok: ...`. Stop on any other output. Examples:
 ### 4.4 Stage handling (optional, Ben OK)
 
 - `release` does not check the stage (`maintenance_lock.py:146-150`). **No advance is needed to release.**
-- The doc shows `advance --stage <recorded> --next-stage held` as an optional marker that a person has taken over (`maintenance-coordination.md:136-141`). The 11-06 precedent skipped it.
+- The doc shows `advance --stage <recorded> --next-stage held` as an optional marker that a person has taken over (`maintenance-coordination.md:159-164`). The 11-06 precedent skipped it.
 - Use `hold` only if reconciling will take a long time and you want the record to say so. It also writes `held-by-me` in your staging directory; after that, pass `held` as the stage in 4.5.
-- `held` is not a fence. terraform's own checks verify without a stage (`maintenance_apply.py@main:117-118`).
+- `held` is not a fence. terraform's own checks verify without a stage (`maintenance_apply.py@main:122-123`).
 - If `hold` dies between the `advance` and the `touch`, the record says `held` with no marker, and the script refuses it from then on (exit 5). Do not create the marker by hand: bring it to Ben.
 
 Same row or command as 4.3, with `hold` for `verify`.
@@ -450,17 +506,25 @@ Clean up (Ben OK):
 ### 5.2 Resume, by shape
 
 Rules for every resume:
-- **One ansible resume deploy, at ansible `main` as it is now.** Each deploy runs the whole `k3s.yml` and the bootstrap at its own SHA (`deploy.yml@main:54,96-102`), so rerunning several old runs can end on an older SHA.
+- **One ansible resume deploy, at ansible `main` as it is now.** Each deploy runs the whole `k3s.yml` and the bootstrap at its own SHA (`deploy.yml@main:85,127-133`), so rerunning several old runs can end on an older SHA.
   - If there is a `drained_nodes` payload to deliver: the 3.5 dispatch, with that payload (Ben OK). A dispatch runs current `main`, so it also carries any fix.
   - Otherwise: rerun only the newest failed deploy run whose `headSha` is ansible `main` now (`gh run view <id> --json headSha`): `gh run rerun <id> -R Starktastic-Homelab/ansible --failed` (Ben OK). If `main` has not moved, that is the original run.
-  - If no failed deploy run sits at `main` now (for example the fix commit was `[skip ci]`): a manual run on `main`, `gh workflow run deploy.yml -R Starktastic-Homelab/ansible --ref main` (Ben OK; `deploy.yml@main:4`; it carries `[]`, `:44-46`).
+  - If no failed deploy run sits at `main` now (for example the fix commit was `[skip ci]`): a manual run on `main`, `gh workflow run deploy.yml -R Starktastic-Homelab/ansible --ref main` (Ben OK; `deploy.yml@main:4`; it carries `[]`, `:75-77`).
   - Every other deploy run that failed at Acquire stays as it is.
-- **A terraform run (the failed one, or one that failed at Acquire behind it) may be rerun only if** no other `apply.yml` run printed "Graceful shutdown before Terraform" after that PR's `validate-and-plan` ran (`gh run list -R Starktastic-Homelab/terraform -w apply.yml`, then `--log` of each). A rerun shuts VMs down before Terraform checks the plan (3.4, Never). Otherwise open a fresh PR (Ben OK).
+- **A terraform run (the failed one, or one that failed at Acquire behind it) may be rerun only if** both of these are true. First: no `apply.yml` run attempt in the window has a log line with the words `Graceful shutdown`. The window is every attempt that ended after the `validate-and-plan` run that uploaded that PR's plan started (terraform `CLAUDE.md@main:36-39`; the upload steps are `validate-and-plan.yml@main:155-176`). Second: every other `apply.yml` run has completed when the rerun starts. A rerun shuts VMs down before Terraform checks the plan (3.4, Never). Otherwise open a fresh PR (Ben OK).
+  - **The marker:** two lines can hold those words, "Graceful shutdown before Terraform: ..." (`maintenance_apply.py@main:78`) and "::warning::Graceful shutdown skipped: ..." (`:83`). Every path to `terraform apply` or `destroy` (`:179-180`) prints one of them first (`:176`, `:66-84`). `none` in the first line means the script shut down no VM. It does not mean nothing was applied.
+  - **Which attempts count:** earlier attempts of the same run too, not only other runs. When the k3s step applied and the storage step failed, the run itself printed the line.
+  - **When the log does not settle it:** treat the attempt as one that has the line. That covers an attempt whose log is missing or cut short. It also covers an attempt that left the lock at `applying` or `recovering`: it passed the advance at `maintenance_apply.py@main:175`, one call before the marker is printed (`:176`, `:78`). terraform `CLAUDE.md@main:38` says "when unsure, count it". Whether GitHub keeps the whole log of a job whose runner died is UNVERIFIED (question 23).
+  - **How to read them:** `gh run list -R Starktastic-Homelab/terraform -w apply.yml -L <count> --json databaseId,attempt,status,conclusion,createdAt`, then `gh run view <id> -R Starktastic-Homelab/terraform --attempt <n> --log` for every attempt of each run. The list fetches 20 runs unless `-L` is given (`gh run list --help`). In the list, a run's `attempt` value is the number of its latest attempt, so its attempts are 1 to that number. Without `--attempt`, `--log` shows only the latest attempt. `createdAt` is the start of the first attempt; `gh run view <id> --attempt <n> --json startedAt` gives the start of attempt n. A start is only a lower bound for the end of an attempt. All of this was seen on one run on 2026-12-06 (questions 22 and 24).
+  - **One run at a time:** make the whole check again before each rerun, after the one before it has ended. A rerun that waits behind another run starts after it, with a plan that was saved before that run's apply. `apply.yml` sets one group and `queue: max` so that every run waits its turn and a newer run does not cancel a waiting one (`apply.yml@main:23-27`; terraform `CLAUDE.md@main:31-35`). GitHub's docs say that it does. terraform `CLAUDE.md@main:34` says that GitHub does not promise the order. It has not been seen on this repo (question 25). How `gh run list` shows a run that waits in the group is UNVERIFIED (question 21): count every run whose `status` is not `completed`.
 - **Never rerun a drain-mode run while a node cordoned by a failed run is still cordoned.**
 - **Any uncordon after the release:** right before it, run 2.1 (expect `NO LOCK`) and the 2.2 in-flight check, with merges still held.
 - A saved-plan run leaves `pr-<N>/` in the plan bucket when `check-conditions` or the apply failed or was cancelled, or when the run was cancelled before `cleanup` started (`apply.yml@main:247-250`); a failed `trigger-ansible` alone does not keep it. A fresh-PR resume leaves it there: the new PR's `cleanup` deletes only its own prefix (`:267`). For a stale plan, terraform `CLAUDE.md@main:25-27` says to open a new PR and delete the old prefix (Ben OK). There is no tool to remove it by hand (section 7).
 
 By shape:
+- The terraform shapes below are for the k3s call (operations `terraform-normal`, `-drain`, `-destroy`). With operation `terraform-storage-normal`, stage `acquired` does not show that k3s state did not move, because the k3s call of the same attempt ran first (`apply.yml@main:201-220`). That lock is not covered here (3.9).
+- The ansible rows below (3.6, 3.7) and the "one ansible resume deploy" rule above are for a failed deploy run (`deploy.yml`). They do not cover a lock with operation `ansible-storage` or `ansible-storage-expiry`: the failed run there is a run of the `storage.yml` or `storage-expiry.yml` workflow, not a deploy (3.9, question 19).
+- A terraform run whose k3s step applied and whose storage step then failed or was cancelled (3.5 "Not this shape"; if it kept a lock, the operation is `terraform-storage-normal`) is not covered here either (3.9, question 18). Outside destroy mode, the fresh PR of the rerun rule above does not send the lost dispatch when the new PR's k3s plan has no changes: `has_changes` is then false and `trigger-ansible` does not run (`maintenance_apply.py@main:116,193`; `apply.yml@main:229-231`). In destroy mode the script gets no `--saved-plan` and `changed` stays true (`apply.yml@main:204-207`; `maintenance_apply.py@main:108-109`).
 - **terraform 3.2 (nothing applied):**
   - Ben chooses one of two ways.
   - Re-run the failed run, if the rule above allows it. It gets a new attempt and owner, and re-applies the same saved plan, which is still valid because state did not move.
@@ -469,7 +533,7 @@ By shape:
 - **terraform 3.4 (partial apply), on main today (telmate):**
   - Do not re-run the failed run.
   - Open a new terraform PR. Its `validate-and-plan` plan, made against live state, shows what is left to replace. Ben reviews it and merges it (Ben OK).
-  - For a master-then-workers replace, the leftover worker replace is designed to replan: workers keep the master's UUID in `force_recreate_on_change_of` (`modules/vm/main.tf@main:21`; `main.tf@main:49-53`, "a mismatch remains after an interrupted apply"). Whether telmate replans any other unfinished replace is UNVERIFIED.
+  - For a master-then-workers replace, the leftover worker replace is designed to replan: workers keep the master's UUID in `force_recreate_on_change_of` (`modules/vm/main.tf@main:21`; `main.tf@main:48-52`, "a mismatch remains after an interrupted apply"). Whether telmate replans any other unfinished replace is UNVERIFIED.
   - After its deploy, check that replaced nodes came back schedulable, and uncordon by hand (Ben OK, with the recheck above) each node from the 3.4 list that is still `SchedulingDisabled`.
 - **terraform 3.4, after 5.13 (bpg):**
   - `rebuild_nonce` does not exist on terraform main today (grep).
@@ -481,7 +545,7 @@ By shape:
 - **3.5:** the dispatch was the resume. Watch the deploy run.
 - **ansible 3.6:** the one resume deploy from the rules above. With a fix commit, that is the fix's push run (it failed at Acquire), not the original.
 - **ansible 3.7:** the whole-run rerun in 3.7.
-- **Never use `workflow_dispatch` on `apply.yml` as a shortcut.** It plans and applies in one step, without review, and always dispatches (`apply.yml@main:49-52`, `maintenance_apply.py@main:103-104`, README `:106-107`). Use it only if Ben chooses it.
+- **Never use `workflow_dispatch` on `apply.yml` as a shortcut.** It plans and applies in one step, without review, and always dispatches (`apply.yml@main:49-52`, `maintenance_apply.py@main:108-109`, README `:106-107`). Use it only if Ben chooses it.
 
 ### 5.3 Done when
 
@@ -525,7 +589,17 @@ By shape:
 14. **Can pve's `meta: ctime=` in `qm config` date a VM's creation**, as a KUBE-free way to tell old from new? Not proven from code.
 15. **Who held the lock on 09-29 and 09-30?** Deploys 36618663331 and 36767121240 failed at Acquire (per research, not re-checked). Not needed for this runbook, but it shows a hand-held lock blocked CI with no record of who held it. Settle: Codex-era notes, if any.
 16. **Should a hand release leave a receipt in `operations/`?** The role creates that directory as "durable operation evidence" (role `tasks/main.yml:62-68`), and the helper never writes there. Ben decides.
-17. **Does `execution.guard` exist on VM300, and with what owner and mode?** The retired executor took execution exclusion and was installed on VM300 (`maintenance-executor.md:10-11,29-31`), so it probably exists at 0660. Settle: the 2.3 `stat` row.
+17. **Does `execution.guard` exist on VM300, and with what owner and mode?** The retired executor took execution exclusion and was installed on VM300 (`maintenance-executor.md:10-11,30-31`), so it probably exists at 0660. Settle: the 2.3 `stat` row.
+18. **What are the reconcile and the resume for a lock with operation `terraform-storage-normal`, and for the shape "the k3s step applied, the storage step failed, no dispatch was sent"?** 3.9 has the facts. What a failed or partial storage apply leaves of the storage VM is not proven from code. Settle that part: a lab apply of the storage root, or the plan comment of the next terraform PR after a real failure. 3.9 names the apps texts found that bear on a failed storage apply, in `storage-vm-rebuild.md` and `storage-vm-growth.md`. The search may have missed others. Whether those texts are the reconcile for this runbook is part of the question. Ben decides.
+19. **Should this runbook get reconcile sections for `ansible-storage` and `ansible-storage-expiry`, or do the apps storage runbooks stay the place?** apps `storage-vm-crashed-create.md@main:24-25` and `storage-vm-expiry.md@main:18-19` still say this doc has no section for the storage workflows and point to 3.6; they do not know 3.9. Ben decides.
+20. **Should the pve dispatch timers and the GitHub schedules of the `storage.yml` and `storage-expiry.yml` workflows be held during a reconcile, and how?** The section 3 hold does not stop them. It does not stop the daily schedule of terraform `drift.yml` either. For the planned host reboot Ben accepted that a cron run can start in the last minutes before it, and no cron or timer is paused there (apps `docs/runbooks/pve-planned-reboot.md@main:113-114`, 2026-11-25). Ben decides.
+21. **How does `gh run list` show an `apply.yml` run that waits in the `terraform-apply` group?** The 2.2 loop lists only `in_progress` and `queued`. The same is not known for the other concurrency groups (ansible `deploy.yml@main:60-62`, `storage.yml@main:57-60`, `storage-expiry.yml@main:21-24`; apps `refresh.yaml@main:8-10`). Settle: GitHub docs on concurrency groups, or `gh run list -R Starktastic-Homelab/terraform -w apply.yml` while one run waits behind another. Until then, 5.2 counts every run whose `status` is not `completed`.
+22. **Which attempt does `gh run view <id> --log` show without `--attempt`?** Settled on 2026-12-06 with gh 2.100.0: only the latest one. terraform run 47594155082 has two attempts. Its log without `--attempt` was identical to the log of `--attempt 2` (187 lines; `--attempt 1` has 202). So 5.2 passes `--attempt` for every attempt.
+23. **Does GitHub keep the whole log of a job whose runner died?** If it does not, an attempt that applied can lack the `Graceful shutdown` line (5.2). Settle: GitHub docs, or the log of a past job that a host reboot killed (3.8). Until then, 5.2 treats an attempt whose log is missing or cut short as one that has the line.
+24. **Does `gh run list` show every `apply.yml` run, and how can the number of attempts of a run be seen?** Settled on 2026-12-06 with gh 2.100.0. The list fetches 20 runs unless `-L <count>` is given (`gh run list --help`; seen: 20 runs without it, 40 with `-L 40`). `attempt` is a JSON field of `gh run list` and `gh run view`. In the list, and in the view without `--attempt`, it holds the number of the run's latest attempt (seen: 2 for terraform run 47594155082, which has two attempts). With `gh run view --attempt <n>` it holds n. On that run the list's `createdAt` and the `startedAt` of attempt 1 were both 2026-12-06T01:39:00Z, and the `startedAt` of attempt 2 was 01:40:13Z. The 5.2 check is still only as complete as the list: `-L` must reach back past the window.
+25. **Does `queue: max` make every `apply.yml` run wait its turn, so that a newer run does not cancel a waiting one?** The workflow's comment and terraform `CLAUDE.md` say so (`apply.yml@main:26-27`; `CLAUDE.md@main:31-32`). GitHub's docs say so too: its concurrency docs, its workflow syntax page and its changelog entry of 2026-05-07 were read on 2026-12-06 for terraform #261. It has not been seen on this repo. Settle: `gh run list -R Starktastic-Homelab/terraform -w apply.yml` at a time when two runs wait, or when a newer run arrives while one waits and the older one is not cancelled. Until then, 5.2 allows one rerun at a time and counts every run that is not `completed`.
+26. **Does Renovate merge apps PRs with nobody acting?** Its config turns auto-merge on (apps `renovate.json@main:6,28,41`), and apps `docs/runbooks/pve-planned-reboot.md@main:45-46` says it auto-merges on weekdays after 22:00 and before 06:00 and all weekend. Settle: who merged the last Renovate PRs in apps. Whether to hold it during a reconcile goes with question 20.
+27. **Does a job on the runner have a `Runner.Worker` process for as long as it runs?** The 2.3 line "`pgrep` exit 1: no job is running" and the section 3 rule about storage, drift and refresh runs rest on it. The code shows only that the release script looks for that process name (`maintenance_lock_op.sh@main:11,41-44`); its comment says a step can outlive it (`:49`). Settle: the 2.3 `pgrep` row while a job is on the runner (read-only), or the GitHub runner docs.
 
 ## Review notes
 

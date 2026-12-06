@@ -23,7 +23,7 @@ Precedent: one failed-run lock has been released by hand. That was ansible deplo
 
 Use it when all of these are true:
 - `/var/lib/homelab-maintenance/operation.json` exists on VM300.
-- Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Both workflows set this (terraform `apply.yml@main:112`, ansible `deploy.yml@main:47`). The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
+- Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Both workflows set this (terraform `apply.yml@main:121`, ansible `deploy.yml@main:47`). The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
 - Its `stage` is `acquired`, `applying` or `recovering`. Those are the only stages CI writes (`maintenance_lock.py:135`; `maintenance_apply.py@main:152,161`). `held` means a person took it over: stop and find out who, unless your own `held-by-me` marker (4.4) is there.
 - That run attempt has ended (failed or cancelled), and no process of it is left on VM300 (2.3).
 
@@ -62,7 +62,7 @@ sudo python3 -I -c 'import json; d=json.load(open("/var/lib/homelab-maintenance/
 
 Write down `owner`, `operation`, `stage` and `created_at` (UTC, written at acquire, `maintenance_lock.py:137`).
 - Possible `operation` values: `ansible-deploy` (`deploy.yml@main:94`), and `terraform-normal`, `terraform-drain` or `terraform-destroy` (terraform `maintenance_apply.py@main:113`).
-- `instance` must equal `maintenance_runner_instance` (`roles/maintenance_runner/defaults/main.yml:2`; CI writes it at `apply.yml@main:111`, `deploy.yml@main:43`). If it is anything else, stop; `maintenance_lock_op.sh` refuses it too.
+- `instance` must equal `maintenance_runner_instance` (`roles/maintenance_runner/defaults/main.yml:2`; CI writes it at `apply.yml@main:120`, `deploy.yml@main:43`). If it is anything else, stop; `maintenance_lock_op.sh` refuses it too.
 - If the read fails with a JSON error, the record is corrupt. Stop (section 1).
 - Stray `stage-<hex>.json` files are left over from an interrupted `advance` (`maintenance_lock.py:160-162`). They are harmless. Leave them.
 
@@ -90,7 +90,7 @@ for r in terraform ansible packer apps; do gh run list -R Starktastic-Homelab/$r
 Only `deploy.yml@main:93-105` and `apply.yml@main:181-188` use the lock. These jobs also run on `self-hosted` and ignore it (all `@main`, line of `runs-on`):
 - ansible: `i915-sriov-upgrade.yml:20` (reboots the Proxmox host, 3.8), `i915-acceptance.yml:39`, `csi-activation-preflight.yml:21`, `proxmox-backup.yml:16`, `proxmox-guest-startup.yml:17`, `ser2net.yml:16`, `validate.yml:98`;
 - packer: `build.yml:18`;
-- terraform: `validate-and-plan.yml:50` (the plan job), `drift.yml:11` (daily 08:00 UTC, `:5`);
+- terraform: `validate-and-plan.yml:50` (the plan job), `drift.yml:11` (daily 08:00 UTC, `:5`), `apply.yml:251` (the `cleanup` job; a PR closed without merging starts it too);
 - apps: `refresh.yaml:15`.
 
 ### 2.3 Check that no process of the owner is left
@@ -114,7 +114,7 @@ In Ben's shell, the same checks are `pgrep -a -x Runner.Worker; sudo docker ps -
 
 What you want to see:
 - `pgrep` exit 1: no job is running.
-- No job container from the owner run, running or exited. Both jobs run in `container:` (`apply.yml@main:103-106`, `deploy.yml@main:37-41`).
+- No job container from the owner run, running or exited. Both jobs run in `container:` (`apply.yml@main:112-115`, `deploy.yml@main:37-41`).
 - No line in `/proc/locks` with the inode of `guard` or `execution.guard`. The inode is the last number of the `MAJ:MIN:INODE` field.
 - `execution.guard` either missing (the first release creates it, root-owned, 0660) or mode `660`. Another owner with another mode makes the release fail with `Execution guard group permissions changed` (`maintenance_lock.py:100-103`): stop and bring it to Ben.
 
@@ -126,7 +126,7 @@ If anything of the owner is still there, stop. The owner is not gone.
 
 Cleanup steps are `if: always()`, which do not run when the runner itself dies:
 - deploy writes `private_key.pem` and `.vault_pass` in the workspace and `~/.kube/config` in the container home (`deploy.yml@main:84-91`); it removes them at `:125-127`;
-- terraform's `plan.tfplan` holds prior state (`apply.yml@main:146-147`); it is removed at `:190-192`; `/tmp/kubeconfig` lives in the job container (`apply.yml@main:20,176`).
+- terraform's `plan.tfplan` holds prior state (`apply.yml@main:155-156`); it is removed at `:190-192`; `/tmp/kubeconfig` lives in the job container (`apply.yml@main:20,176`).
 
 Look for them by name only, never read them. `<work>` is the runner's work directory, shown in the failed run's checkout log (UNVERIFIED: not in any repo):
 
@@ -457,7 +457,7 @@ Rules for every resume:
 - **A terraform run (the failed one, or one that failed at Acquire behind it) may be rerun only if** no other `apply.yml` run printed "Graceful shutdown before Terraform" after that PR's `validate-and-plan` ran (`gh run list -R Starktastic-Homelab/terraform -w apply.yml`, then `--log` of each). A rerun shuts VMs down before Terraform checks the plan (3.4, Never). Otherwise open a fresh PR (Ben OK).
 - **Never rerun a drain-mode run while a node cordoned by a failed run is still cordoned.**
 - **Any uncordon after the release:** right before it, run 2.1 (expect `NO LOCK`) and the 2.2 in-flight check, with merges still held.
-- A failed or cancelled saved-plan run leaves `pr-<N>/` in the plan bucket: `cleanup` runs only on success (`apply.yml@main:210-217`). A fresh-PR resume leaves it there. There is no tool to remove it by hand (section 7).
+- A failed or cancelled saved-plan run leaves `pr-<N>/` in the plan bucket: `cleanup` is skipped when `check-conditions` or the apply failed or was cancelled (`apply.yml@main:210-217`). A fresh-PR resume leaves it there: the new PR's `cleanup` deletes only its own prefix. There is no tool to remove it by hand (section 7).
 
 By shape:
 - **terraform 3.2 (nothing applied):**
@@ -480,7 +480,7 @@ By shape:
 - **3.5:** the dispatch was the resume. Watch the deploy run.
 - **ansible 3.6:** the one resume deploy from the rules above. With a fix commit, that is the fix's push run (it failed at Acquire), not the original.
 - **ansible 3.7:** the whole-run rerun in 3.7.
-- **Never use `workflow_dispatch` on `apply.yml` as a shortcut.** It plans and applies in one step, without review, and always dispatches (`apply.yml@main:47-50`, `maintenance_apply.py@main:103-104`, README `:105-106`). Use it only if Ben chooses it.
+- **Never use `workflow_dispatch` on `apply.yml` as a shortcut.** It plans and applies in one step, without review, and always dispatches (`apply.yml@main:49-52`, `maintenance_apply.py@main:103-104`, README `:106-107`). Use it only if Ben chooses it.
 
 ### 5.3 Done when
 

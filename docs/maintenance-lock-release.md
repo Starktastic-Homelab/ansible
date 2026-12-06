@@ -170,7 +170,7 @@ Which section, by `operation` (2.1):
 - `terraform-storage-normal`: not covered by 3.2 to 3.4. Facts in 3.9.
 - `ansible-storage`, `ansible-storage-expiry`: not covered by 3.6 or 3.7. Facts in 3.9.
 - 3.8 (a host reboot) goes by boot time, not by `operation`. Its pointer to 3.4 or 3.6 holds for the first two rows only. The two "Facts in 3.9" rows stay not covered after a reboot.
-- No record (2.1 shows `NO LOCK`): 3.5 (a terraform run whose `apply` job succeeded and whose dispatch failed) or 3.7 (a deploy that failed after Release). A terraform run whose k3s step applied and whose storage step then failed is neither. It is not covered (3.5 "Not this shape", 3.9). A terraform run that stopped at one of the three refusals in 3.1 is neither too: it released the lock itself before any change. For the stale-plan refusal, what comes next is not covered here (question 29).
+- No record (2.1 shows `NO LOCK`): 3.5 (a terraform run whose `apply` job succeeded and whose dispatch failed) or 3.7 (a deploy that failed after Release). A terraform run whose k3s step applied and whose storage step then failed is neither. It is not covered (3.5 "Not this shape", 3.9). A terraform run that stopped at one of the three refusals in 3.1 is neither too: it released the lock itself before any change. A refusal in the storage step follows a k3s call that had no changes, because a PR changes one root (`validate-and-plan.yml@main:139-142`). For the stale-plan refusal, what comes next is not covered here (question 29).
 - "Facts in 3.9" is not a reconcile. For those three operations this runbook alone never makes the first line of section 4 ("Only after section 3 is done for the shape") true (3.9).
 
 Read-only checks used below:
@@ -208,7 +208,7 @@ kubectl output is not captured (`run()` at `:142-144`), so cordon and drain line
 
 ### 3.2 terraform failed before drain (stage `acquired`)
 
-The log's last command is `terraform init`, `plan` or `show`, or in drain mode (3.1, a D41 switch included) `terraform state pull` (the stale-plan check, with a saved plan) or `kubectl get nodes`. `show`, `state pull` and `get nodes` print nothing to the log (`:154`, `:111`, `:189`), so a run cut during one of them shows no line of its own.
+The log's last command is `terraform init`, `plan` or `show`, or in drain mode (3.1, a D41 switch included) `terraform state pull` (the stale-plan check, with a saved plan) or `kubectl get nodes`. `show`, `state pull` and `get nodes` print nothing to the log (`:154`, `:111`, `:189`), so a run cut during one of them shows no line of its own. A failed `show` or `get nodes` ends in a Python traceback that names the command. A failed `state pull` is not a last command: the script prints the `Could not compare` warning and goes on (`:113-115`).
 - **State:** nothing changed.
 - **Check:**
   - [P] `qm list` shows 200-202 running, on the same names as before.

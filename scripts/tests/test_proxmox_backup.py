@@ -342,9 +342,7 @@ class ResticTests(unittest.TestCase):
     def test_excludes_cover_regenerable_images(self):
         # restic skips blank and '#' lines in an exclude file.
         lines = [l for l in render('excludes.txt.j2').splitlines() if l.strip() and not l.startswith('#')]
-        images = sorted([*(f'/srv/backup-src/k3s-block/images/9999/vm-9999-{n}.raw'
-                           for n in ('prometheus', 'loki', 'tempo', 'alertmanager', 'karakeep-meilisearch')),
-                         '/srv/backup-src/k3s-block/images/9998/vm-9998-disk-1.raw'])
+        images = ['/srv/backup-src/k3s-block/images/9998/vm-9998-disk-1.raw']  # the storage VM regen disk only
         # /etc/homelab-dispatch holds the dispatch token (roles/proxmox_workflow_dispatch), restorable from the vault.
         self.assertEqual(sorted(lines), sorted(images + ['/srv/backup-src/immich/thumbs',
                                                          '/srv/backup-src/immich/encoded-video', '/etc/homelab-dispatch']))

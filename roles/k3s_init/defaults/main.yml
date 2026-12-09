@@ -1,7 +1,7 @@
 ---
 # Kube-VIP version to deploy
 # renovate: datasource=docker depName=ghcr.io/kube-vip/kube-vip
-k3s_init_kube_vip_version: "v1.0.4"
+k3s_init_kube_vip_version: "v1.3.2"
 
 # Kube-VIP leader election lease tuning (control plane DaemonSet)
 #

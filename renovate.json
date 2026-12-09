@@ -1,9 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "prBodyNotes": [
-    "**Merging runs a full k3s deploy** (`deploy.yml` on push to `main`). Before merging: no `deploy.yml` run in progress or queued, and the maintenance lock is free (`/var/lib/homelab-maintenance/operation.json` absent on the runner). To take several updates, merge them as one change, not one after another."
-  ],
   "ansible": {
     "managerFilePatterns": ["/(^|/)tasks/[^/]+\\.ya?ml$/", "/vars\\.ya?ml$/"]
   },
@@ -18,6 +15,13 @@
       "groupName": "ansible tooling"
     },
     {
+      "description": "Every PR except the host GPU driver's says what a merge does: a push to main runs deploy.yml (the driver's file is path-ignored there and reboots the host instead, see its rule).",
+      "matchPackageNames": ["!strongtz/i915-sriov-dkms"],
+      "prBodyNotes": [
+        "**Merging runs a full k3s deploy** (`deploy.yml` on push to `main`). Before merging: no `deploy.yml` run in progress or queued, and the maintenance lock is free (`/var/lib/homelab-maintenance/operation.json` absent on the runner). To take several updates, merge them as one change, not one after another."
+      ]
+    },
+    {
       "description": "Avoid duplicate helm updates: the custom regex manager already tracks the azure/setup-helm version input via the inline renovate comment",
       "matchManagers": ["github-actions"],
       "matchDepNames": ["helm"],
@@ -29,7 +33,10 @@
       "allowedVersions": "!/^v?2026\\.09\\.16$/",
       "dependencyDashboardApproval": true,
       "automerge": false,
-      "versioning": "loose"
+      "versioning": "loose",
+      "prBodyNotes": [
+        "**Merging reboots the Proxmox host**, and with it every VM including the runner (VM300). `group_vars/proxmox_hosts/**` is path-ignored by `deploy.yml`, so no k3s deploy runs; `i915-sriov-upgrade.yml` installs the driver on push to `main` and schedules the reboot. Merge only in a maintenance window, after `i915-compat` has passed, and change `i915_sriov_pinned_kernel` and the host CCS param with it if needed (docs/i915-sriov.md)."
+      ]
     },
     {
       "description": "ansible-core 2.21 (ansible 14) fails to import on Python 3.15 (dataclasses._is_type removed, #291); lift together with the ansible 15 / ansible-core 2.22 upgrade",

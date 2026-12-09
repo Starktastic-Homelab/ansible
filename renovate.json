@@ -2,12 +2,25 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "ansible": {
-    "managerFilePatterns": ["/(^|/)tasks/[^/]+\\.ya?ml$", "/vars\\.ya?ml$"]
+    "managerFilePatterns": ["/(^|/)tasks/[^/]+\\.ya?ml$/", "/vars\\.ya?ml$/"]
   },
   "ansible-galaxy": {
     "managerFilePatterns": ["/requirements\\.ya?ml$/"]
   },
   "packageRules": [
+    {
+      "description": "Group the tooling (helm, helm-diff, argo-cd chart, galaxy collections, actions, python) into one PR, since each merge is a full deploy. k3s, kube-vip and the host GPU driver keep their own PRs: each changes the cluster or the host and is merged on its own.",
+      "matchPackageNames": ["!k3s-io/k3s", "!ghcr.io/kube-vip/kube-vip", "!strongtz/i915-sriov-dkms"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "ansible tooling"
+    },
+    {
+      "description": "Every PR except the host GPU driver's says what a merge does: a push to main runs deploy.yml (the driver's file is path-ignored there and reboots the host instead, see its rule).",
+      "matchPackageNames": ["!strongtz/i915-sriov-dkms"],
+      "prBodyNotes": [
+        "**Merging runs a full k3s deploy** (`deploy.yml` on push to `main`). Before merging: no `deploy.yml` run in progress or queued, and the maintenance lock is free (`/var/lib/homelab-maintenance/operation.json` absent on the runner). To take several updates, merge them as one change, not one after another."
+      ]
+    },
     {
       "description": "Avoid duplicate helm updates: the custom regex manager already tracks the azure/setup-helm version input via the inline renovate comment",
       "matchManagers": ["github-actions"],
@@ -19,7 +32,11 @@
       "matchPackageNames": ["strongtz/i915-sriov-dkms"],
       "allowedVersions": "!/^v?2026\\.09\\.16$/",
       "dependencyDashboardApproval": true,
-      "automerge": false
+      "automerge": false,
+      "versioning": "loose",
+      "prBodyNotes": [
+        "**Merging reboots the Proxmox host**, and with it every VM including the runner (VM300). `group_vars/proxmox_hosts/**` is path-ignored by `deploy.yml`, so no k3s deploy runs; `i915-sriov-upgrade.yml` installs the driver on push to `main` and schedules the reboot. Merge only in a maintenance window, after `i915-compat` has passed, and change `i915_sriov_pinned_kernel` and the host CCS param with it if needed (docs/i915-sriov.md)."
+      ]
     },
     {
       "description": "ansible-core 2.21 (ansible 14) fails to import on Python 3.15 (dataclasses._is_type removed, #291); lift together with the ansible 15 / ansible-core 2.22 upgrade",
@@ -30,26 +47,17 @@
   ],
   "customManagers": [
     {
-      "description": "Update Ansible variables and GitHub Actions inputs",
+      "description": "Update Ansible variables (group_vars, role defaults, tasks) and GitHub Actions inputs that carry a renovate comment",
       "customType": "regex",
       "managerFilePatterns": [
         "/(^|/)group_vars/.*/.*\\.ya?ml$/",
         "/(^|/)tasks/[^/]+\\.ya?ml$/",
+        "/(^|/)defaults/[^/]+\\.ya?ml$/",
         "/^\\.github/workflows/.*\\.yml$/"
       ],
       "matchStrings": [
         "#\\s*renovate:\\s*datasource=(?<datasource>.*?)\\s+depName=(?<depName>.*?)(?:\\s+registryUrl=(?<registryUrl>.*?))?\\s+.*?(?:version|[a-z0-9_]+_version):\\s*['\"]?(?<currentValue>.*?)['\"]?\\s"
       ]
-    },
-    {
-      "description": "Update i915-sriov-dkms with loose versioning",
-      "customType": "regex",
-      "managerFilePatterns": ["/(^|/)group_vars/.*/.*\\.ya?ml$/"],
-      "matchStrings": [
-        "#\\s*renovate:\\s*datasource=github-releases\\s+depName=(?<depName>strongtz/i915-sriov-dkms)\\s+.*?i915_sriov_version:\\s*['\"]?(?<currentValue>[^'\"\\s]+)['\"]?"
-      ],
-      "datasourceTemplate": "github-releases",
-      "versioningTemplate": "loose"
     }
   ]
 }

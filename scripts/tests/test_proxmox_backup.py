@@ -1,4 +1,5 @@
 """Offline checks for the host-side backup: freshness refusals, dump checks, restic argv and boot-safe units."""
+import fcntl
 import fnmatch
 import importlib.util
 import json
@@ -414,6 +415,22 @@ class RetainedTests(unittest.TestCase):
                                                        if argv[0] == 'git' else host.run(argv, text=text, env=env))
             self.assertEqual(m.main(['health']), 0, m.LOG)
         self.assertIn(['chown', '-R', 'restic-rest:', RETAINED['repo']], host.calls)
+
+    def test_health_skips_chown_while_backup_holds_lock(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.local_snapshots = [snap('/srv/bk/retained/karakeep-data', 1), snap('/srv/bk/regen/tempo', 1)]
+            host.install(m, tmp)
+            inventory = json.dumps(RetainedTests.INVENTORY)
+            m.run = lambda argv, text=True, env=None: (subprocess.CompletedProcess(argv, 0, inventory, '')
+                                                       if argv[0] == 'git' else host.run(argv, text=text, env=env))
+            with open(m.LOCK, 'w') as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                self.assertEqual(m.main(['health']), 0, m.LOG)
+        self.assertFalse([c for c in host.calls if c[0] == 'chown'])
+        self.assertIn('local repository busy: ownership check skipped', m.LOG)
 
     def test_missing_retained_key_means_disabled(self):
         m = script()

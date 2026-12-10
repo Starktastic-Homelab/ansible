@@ -441,7 +441,15 @@ def health(cfg):
     except RuntimeError as error:
         problems.append(str(error))
     if cfg.get('retained', {}).get('enabled'):
-        chown_local(cfg)  # self-heals ownership after a crash mid-run
+        # Self-heals ownership after a crash mid-run. Skipped while backup or maint holds the lock: a prune deletes
+        # files under chown -R, which would report a false failure; their own chown runs when they finish.
+        with open(LOCK, 'w') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                log('local repository busy: ownership check skipped')
+            else:
+                chown_local(cfg)
         try:
             local = cfg['retained']
             inventory = json.loads(sh(['git', '--git-dir', local['inventory_git'], 'show',

@@ -1,5 +1,10 @@
 # Proxmox CSI storage
 
+**Never run `proxmox-csi-storage.yml` after Task 5.4.** Task 5.4 deleted the Proxmox CSI pool `k3s-csi`, the role
+`HomelabCSI`, the user `kubernetes-csi@pve`, its token and their ACLs on 2026-12-06. A run would recreate them.
+Retained volumes are iSCSI from the storage VM now (apps ADR 0017). This page is history, kept as the record of how
+the `k3s-block` NFS storage that the storage VM still uses was registered.
+
 > Moved from the README on 2026-11-16. The text is unchanged.
 
 ## Shared Proxmox CSI storage setup (manual, inactive)

@@ -41,3 +41,12 @@ storage_vm_csi_driver: org.democratic-csi.node-manual
 # tasks/host-metrics.yml: the pve mount of the TrueNAS dataset behind the retained images (Task 1.1), and its name.
 storage_vm_k3s_block_mount: /mnt/pve/k3s-block
 storage_vm_k3s_block_dataset: apps/k3s-block
+
+# storage-backup (retained-backup design 4.2): restic backups of every ledgered LV to pve's rest-server. Off: no units,
+# no restic install, no secret copy (storage.yml); the programs are installed either way.
+storage_vm_backup_enabled: false
+storage_vm_backup_repository_host: "10.9.9.20:8000"
+storage_vm_backup_memory_max: "768M"
+# The host that holds /etc/homelab-backup/retained{,-rest}.pass and retained-rest.crt. proxmox_hosts is only in
+# inventory/hosts.yml: an enabled storage.yml run needs both inventories.
+storage_vm_backup_pve_host: "{{ groups['proxmox_hosts'][0] }}"

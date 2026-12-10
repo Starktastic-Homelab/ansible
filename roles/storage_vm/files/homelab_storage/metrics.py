@@ -35,6 +35,17 @@ def read(name, metric):
     return m[1] if m else None
 
 
+def read_labelled(name, metric):
+    """{(label values, in file order): value} of every labelled `metric` sample in <name>.prom; {} if unreadable."""
+    try:
+        text = (Path(TEXTFILE_DIR) / f'{name}.prom').read_text()
+    except OSError:
+        return {}
+    # shortcut: label values are not unescaped; ours (VG names, inventory ids) never need it.
+    return {tuple(re.findall(r'\w+="([^"]*)"', m[1])): m[2]
+            for m in re.finditer(rf'^{re.escape(metric)}\{{([^}}]*)\}} (\S+)$', text, re.M)}
+
+
 def drop(name, id):
     """Remove every sample labelled id="<id>" from <name>.prom, atomically; a missing file is nothing to drop."""
     path = Path(TEXTFILE_DIR) / f'{name}.prom'

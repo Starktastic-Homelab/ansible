@@ -81,6 +81,13 @@
       no_log: true
       notify: Restart storage-fencer
 
+    # An include, so a run with the flag off never templates the pve host (proxmox_hosts is in inventory/hosts.yml).
+    - name: Copy the storage-backup secrets from pve
+      ansible.builtin.include_role:
+        name: storage_vm
+        tasks_from: backup-secrets.yml
+      when: storage_vm_backup_enabled
+
     - name: Install the inventory at the logged commit
       ansible.builtin.copy:
         src: "{{ hostvars['localhost'].storage_vm_inventory_file }}"

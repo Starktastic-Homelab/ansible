@@ -442,13 +442,28 @@ class TfstateTests(unittest.TestCase):
 
     def test_unreachable_garage_empty_or_truncated_listing_is_a_problem_not_a_stop(self):
         cases = {'unreachable': dict(s3_rc={'listing': 7}), 'no state keys': dict(tfstate={'plans/k3s.tfplan': 'plan'}),
-                 'truncated': dict(truncated=True), 'empty body': dict(listing=''), 'html': dict(listing='<html>')}
+                 'truncated': dict(truncated=True), 'empty body': dict(listing=''), 'html': dict(listing='<html>'),
+                 # a listing that never says it is complete is treated as incomplete
+                 'no truncation flag': dict(listing='<ListBucketResult><Contents><Key>terraform.tfstate</Key></Contents>'
+                                                    '</ListBucketResult>')}
         for case, host_args in cases.items():
             with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
                 m, host, code = self.backup(Path(d), **host_args)
                 self.assertNotEqual(code, 0)
                 self.assertTrue(any(p.startswith('PROBLEM: terraform state:') for p in self.problems(m)), self.problems(m))
                 self.assertIsNotNone(self.daily(host))
+
+    def test_a_failed_write_leaves_no_temp_file(self):
+        # A temp file left beside the staged copy would ride along in the next daily snapshot.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            (tmp / 'src/tfstate/terraform.tfstate').mkdir(parents=True)  # a dir/file clash makes the replace fail
+            (tmp / 'src/tfstate/terraform.tfstate/old').write_text('x')
+            m, host, code = self.backup(tmp)
+            self.assertNotEqual(code, 0)
+            self.assertTrue(any("'terraform.tfstate'" in p for p in self.problems(m)), self.problems(m))
+            self.assertEqual(list((tmp / 'src/tfstate').glob('.*.tmp')), [])
+            self.assertIsNotNone(self.daily(host))
 
     def test_keys_that_escape_the_staging_dir_are_refused(self):
         # The bucket is written from the CI box; its key names must not choose where root writes on pve.
@@ -476,7 +491,8 @@ class TfstateTests(unittest.TestCase):
             self.assertEqual(argv[argv.index('-K') + 1], str(tmp / 'garage.curlrc'))
             self.assertFalse({'-u', '--user'} & set(argv), argv)
             self.assertEqual(argv[argv.index('--aws-sigv4') + 1], 'aws:amz:main:s3')
-            self.assertTrue(argv[1].startswith('-') and 'f' in argv[1], argv)  # an HTTP error is a failure
+            self.assertEqual(argv[1], '-q', argv)  # curl reads root's ~/.curlrc unless -q comes first
+            self.assertTrue(argv[2].startswith('-') and 'f' in argv[2], argv)  # an HTTP error is a failure
             self.assertIn('--max-time', argv)  # VM300 down must not hold the run
             self.assertIn('--max-filesize', argv)
             self.assertTrue(argv[-1].startswith('http://garage.invalid:3900/terraform-state'), argv)

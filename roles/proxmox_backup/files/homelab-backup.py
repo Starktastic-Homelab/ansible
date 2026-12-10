@@ -214,15 +214,16 @@ def s3_argv(cfg, key=None):
     """curl signs with the read-only Garage key in garage.curlrc (-K), so the key never shows in argv or the log."""
     s3 = cfg['tfstate_s3']
     url = f'{s3["endpoint"].rstrip("/")}/{s3["bucket"]}' + (f'/{quote(key, safe="/")}' if key else '?list-type=2')
-    return ['curl', '-fsS', '--max-time', '120', '--max-filesize', '16M', '-K', str(SECRETS / 'garage.curlrc'),
+    return ['curl', '-q', '-fsS', '--max-time', '120', '--max-filesize', '16M', '-K', str(SECRETS / 'garage.curlrc'),
             '--aws-sigv4', f'aws:amz:{s3["region"]}:s3', url]
 
 
 def state_keys(listing):
-    """The *.tfstate keys in an S3 ListObjectsV2 reply, and whether it is truncated. Raises ParseError on non-XML."""
+    """The *.tfstate keys in an S3 ListObjectsV2 reply, and whether it may be incomplete (not marked IsTruncated
+    false). Raises ParseError on non-XML."""
     root = ET.fromstring(listing)
     texts = lambda name: [e.text or '' for e in root.iter() if e.tag.rpartition("}")[2] == name]
-    return [key for key in texts('Key') if key.endswith('.tfstate')], texts('IsTruncated') == ['true']
+    return [key for key in texts('Key') if key.endswith('.tfstate')], texts('IsTruncated') != ['false']
 
 
 def state_problem(text):
@@ -250,9 +251,13 @@ def stage_state(cfg, base, key):
         return problem
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name(f'.{target.name}.tmp')
-    temp.write_bytes(fetched.stdout)
-    temp.chmod(0o600)
-    os.replace(temp, target)
+    try:
+        temp.write_bytes(fetched.stdout)
+        temp.chmod(0o600)
+        os.replace(temp, target)
+    except BaseException:
+        temp.unlink(missing_ok=True)  # else the next daily snapshot carries it
+        raise
     return None
 
 
@@ -273,7 +278,7 @@ def tfstate(cfg):
     except Exception as error:  # anything the bucket (or an old sources.json) holds must not skip the uploads
         return [f'terraform state: listing failed: {type(error).__name__}']
     if truncated:
-        return ['terraform state: the bucket listing is truncated; nothing copied']
+        return ['terraform state: the bucket listing is truncated or not marked complete; nothing copied']
     if not keys:
         return ['terraform state: no *.tfstate object in the bucket']
     if len(keys) > MAX_STATES:

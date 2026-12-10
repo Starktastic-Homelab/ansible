@@ -13,6 +13,7 @@ LV_COLS = ['--reportformat', 'json', '--units', 'b', '--nosuffix', '-o', 'vg_nam
 # Per VG read (vgs and lvs share it) and per write. A command past it is left running, never killed (host.run), and
 # later commands for that VG fail at once until it ends (ADR 0017 F11).
 LVM_TIMEOUT = 30
+BACKUP_SUFFIX = '_bk'  # <id>_bk is the backup program's snapshot of <id>
 VG_NAMES = ('retained', 'regen')  # the one copy; plan.decide reads the names from the mapping it is given
 
 
@@ -46,17 +47,22 @@ def _read(name, with_lvs):
         r = next((r for r in _rows('vgs', name, VG_COLS, 'vg', LVM_TIMEOUT) if r['vg_name'] == name), None)
         if r is None:
             return _absent()
-        lvs = {}
+        lvs, backups = {}, {}
         if with_lvs:
             for lr in _rows('lvs', name, LV_COLS, 'lv', max(0.1, deadline - time.monotonic())):
-                if lr['vg_name'] == name:
-                    lvs[lr['lv_name']] = LvState(int(lr['lv_size']), _tags(lr['lv_tags']))
+                if lr['vg_name'] != name:
+                    continue
+                lv = lr['lv_name']
+                if lv.endswith(BACKUP_SUFFIX):
+                    backups[lv[:-len(BACKUP_SUFFIX)]] = int(lr['lv_size'])
+                else:
+                    lvs[lv] = LvState(int(lr['lv_size']), _tags(lr['lv_tags']))
     except (subprocess.SubprocessError, ValueError, KeyError, IndexError) as e:
         host.log(f'error: VG {name} unreadable on {host.CONFIG["pv_devices"][name]}: {e}')
         return _absent()
     tags = _tags(r['vg_tags'])
     return Vg(ledger=Ledger.from_tags(tags), lvs=lvs, present=True, free_bytes=int(r['vg_free']), tags=tags,
-              size_bytes=int(r['vg_size']))
+              size_bytes=int(r['vg_size']), backups=backups)
 
 
 def vgs(names=VG_NAMES):
@@ -80,6 +86,16 @@ def extend(vg, id, size_bytes):
 
 def remove(vg, id):
     _lvm('lvremove', vg, '-y', f'{vg}/{id}')
+
+
+def snapshot(vg, id, size_bytes):
+    """Classic snapshot <id>_bk of vg/id: `size_bytes` of COW space, or all free space when None."""
+    _lvm('lvcreate', vg, '-s', '-n', id + BACKUP_SUFFIX, *(['-l', '100%FREE'] if size_bytes is None else ['-L', f'{size_bytes}b']),
+         f'{vg}/{id}')
+
+
+def remove_snapshot(vg, id):
+    _lvm('lvremove', vg, '-y', f'{vg}/{id}{BACKUP_SUFFIX}')
 
 
 def activate(vg):

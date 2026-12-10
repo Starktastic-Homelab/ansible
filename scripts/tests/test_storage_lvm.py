@@ -136,6 +136,27 @@ class ReconcileScopeTest(Base, Scoped):
             self.assertTrue(lvm.vgs(('retained', 'regen'))['regen'].present)
         self.assertEqual(f.find('pvscan'), [])
 
+    def test_backup_snapshot_lv_ignored(self):
+        self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ()), 'a_bk': (GI, ())}), 'regen': vg()})
+        got = lvm.vgs(('retained',))['retained']
+        self.assertEqual(list(got.lvs), ['a'])
+        self.assertEqual(got.backups, {'a': 1073741824})
+
+    def test_snapshot_argv(self):
+        f = self.fake(vgs={'retained': vg(), 'regen': vg()})
+        lvm.snapshot('retained', 'a', None)
+        lvm.snapshot('retained', 'a', 5 * GI)
+        pv = PV['retained']
+        self.assertEqual([a for a, _ in f.lvm_raw()], [
+            ['lvcreate', '--devices', pv, '-s', '-n', 'a_bk', '-l', '100%FREE', 'retained/a'],
+            ['lvcreate', '--devices', pv, '-s', '-n', 'a_bk', '-L', f'{5 * GI}b', 'retained/a']])
+
+    def test_remove_snapshot_argv(self):
+        f = self.fake(vgs={'retained': vg(), 'regen': vg()})
+        lvm.remove_snapshot('retained', 'a')
+        self.assertEqual([a[-2:] for a, _ in f.lvm_raw()], [['-y', 'retained/a_bk']])
+        self.assertEqual(f.lvm_raw()[0][0][0], 'lvremove')
+
     def test_remove_and_activate_scoped(self):
         f = self.fake(vgs={'retained': vg(), 'regen': vg(lvs={'p': (GI, ())})})
         lvm.activate('regen')

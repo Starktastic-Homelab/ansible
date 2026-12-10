@@ -146,6 +146,9 @@ class FakeHost:
             tags = self.vgs[vgn]['lvs'][i]['tags']
             for flag, tag in zip(a[1:-1:2], a[2:-1:2]):
                 (tags.add if flag == '--addtag' else tags.discard)(tag)
+        elif a[0] == 'lvcreate' and '-s' in a:  # a snapshot of vg/origin
+            vgn, _ = a[-1].split('/')
+            self.vgs[vgn]['lvs'][a[a.index('-n') + 1]] = {'size': 0, 'tags': set()}
         elif a[0] == 'lvcreate':
             lvs = self.vgs[a[-1]]['lvs']
             name, size = a[a.index('-n') + 1], int(a[a.index('-L') + 1][:-1])
@@ -559,6 +562,23 @@ class GrowAndReportTest(Base):
         rc, out = self.apply([entry('a')])
         self.assertEqual(rc, 1)
         self.assertEqual(out['refusals'], [{'id': 'a', 'reason': 'orphan'}])
+
+
+class BackupSnapshotTest(Base):
+    def test_backup_busy_does_not_fail_run(self):
+        f = self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ()), 'a_bk': (GI, ())}), 'regen': vg()})
+        rc, out = self.apply([entry('a', size='2Gi')])
+        self.assertEqual(rc, 0, self.err)
+        self.assertEqual(f.find('lvextend'), [])
+        self.assertIn('deferred: a: backup-busy', self.err)
+
+    def test_vg_free_gauge_adds_back_snapshots(self):
+        self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ()), 'a_bk': (2 * GI, ())}, free=10 * GI),
+                       'regen': vg()})
+        rc, _ = self.apply([entry('a')])
+        self.assertEqual(rc, 0, self.err)
+        text = (self.tmp / 'textfile/storage-reconcile.prom').read_text()
+        self.assertIn('storage_vg_free_bytes{vg="retained"} 12884901888\n', text)
 
 
 class FreeSpaceTest(Base):

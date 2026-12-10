@@ -197,7 +197,7 @@ def _write_metrics(d, vgs, cluster, lio_, ok, kinds=('export', 'create_new', 'cr
     samples = [('storage_vg_present', {'vg': n}, int(v.present)) for n, v in vgs.items()]
     for n, v in vgs.items():
         if v.present:
-            samples += [('storage_vg_size_bytes', {'vg': n}, v.size_bytes), ('storage_vg_free_bytes', {'vg': n}, v.free_bytes)]
+            samples += [('storage_vg_size_bytes', {'vg': n}, v.size_bytes), ('storage_vg_free_bytes', {'vg': n}, v.free_bytes + sum(v.backups.values()))]
     want = {a.id: a.vg for a in d.actions if a.kind in kinds}
     want.update({r.id: n for r in d.refusals if r.reason == 'lv-missing' for n, v in vgs.items() if v.ledger.state(r.id)})
     for id, vg in sorted(want.items()):
@@ -277,6 +277,8 @@ def apply(volumes, cfg, sha, dry_run):
         host.log(line)
     for r in d.refusals:
         host.log(f'refused: {r.id}: {r.reason}')
+    for r in d.deferred:
+        host.log(f'deferred: {r.id}: {r.reason}')
     print(json.dumps(_report(sha, d, _exported(d, final, failed, False), errors)))
     return 0 if ok else 1
 
@@ -351,6 +353,8 @@ def _pending(vgs, cluster, cfg, lio_):
     out = []
     for n, v in vgs.items():
         for id, lv in sorted(v.lvs.items()):
+            if id in v.backups:  # a snapshot pins the origin: never expire it under a backup
+                continue
             since = [int(t[len(plan.PENDING_PREFIX):]) for t in lv.tags if t.startswith(plan.PENDING_PREFIX)]
             if not since or time.time() - max(since) <= cfg['quarantine_seconds']:  # the newest tag wins
                 continue

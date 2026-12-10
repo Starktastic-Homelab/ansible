@@ -4,7 +4,10 @@
 Description=restic rest-server for the retained backup repository
 After=network-online.target usbbk-import.service
 Wants=network-online.target
+# usbbk is imported by usbbk-import.service (no mount unit), so also refuse to start while it is not a mountpoint.
+Requires=usbbk-import.service
 RequiresMountsFor=/usbbk
+ConditionPathIsMountPoint=/usbbk
 
 [Service]
 User={{ proxmox_backup_rest_user }}

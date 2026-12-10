@@ -402,8 +402,24 @@ class RetainedTests(unittest.TestCase):
         unit = render('restic-rest-server.service.j2')
         for needle in ('--append-only', '--private-repos', '--tls', '--path /usbbk/rest', '--listen 10.9.9.20:8000',
                        'IPAddressDeny=any', 'IPAddressAllow=10.9.9.40/32', 'RequiresMountsFor=/usbbk',
-                       'User=restic-rest'):
+                       'User=restic-rest', 'Requires=usbbk-import.service', 'ConditionPathIsMountPoint=/usbbk'):
             self.assertIn(needle, unit)
+        self.assertIn('usbbk-import.service', next(l for l in unit.splitlines() if l.startswith('After=')))
+
+    def test_rest_server_setup_precedes_unit_and_pool_is_guarded(self):
+        names = [t['name'] for t in tasks()]
+        unit = names.index('Deploy the rest-server unit')
+        for before in ('Create the rest-server user', 'Create the retained repository root',
+                       'Install the rest-server release binary', 'Point rest-server at the pinned release'):
+            self.assertLess(names.index(before), unit, before)
+        self.assertLess(unit, names.index('Apply rest-server unit changes'))
+        self.assertLess(names.index('Apply rest-server unit changes'), names.index('Enable the rest-server'))
+        self.assertLess(names.index('Require the backup pool to be mounted'),
+                        names.index('Create the retained repository root'))
+        self.assertEqual(task('Require the backup pool to be mounted')['ansible.builtin.command']['argv'],
+                         ['mountpoint', '-q', '/{{ proxmox_backup_pool }}'])
+        self.assertFalse(runs('Require the backup pool to be mounted'))
+        self.assertTrue(runs('Require the backup pool to be mounted', proxmox_backup_retained_enabled=True))
 
 class ResticTests(unittest.TestCase):
     def test_restic_argv_has_excludes_tag_and_one_snapshot(self):

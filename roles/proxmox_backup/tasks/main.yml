@@ -219,15 +219,6 @@
   when: proxmox_backup_usb_disk_id | length > 0
   notify: Reload systemd
 
-- name: Deploy the rest-server unit
-  ansible.builtin.template:
-    src: restic-rest-server.service.j2
-    dest: /etc/systemd/system/restic-rest-server.service
-    owner: root
-    group: root
-    mode: "0644"
-  notify: [Reload systemd, Restart rest-server]
-
 - name: Apply unit changes before enabling
   ansible.builtin.meta: flush_handlers
 
@@ -345,6 +336,13 @@
     shell: /usr/sbin/nologin
   when: proxmox_backup_retained_enabled
 
+# Without the pool mounted the directory below would land on the host root disk and rest-server would serve it.
+- name: Require the backup pool to be mounted
+  ansible.builtin.command:
+    argv: [mountpoint, -q, "/{{ proxmox_backup_pool }}"]
+  changed_when: false
+  when: proxmox_backup_retained_enabled
+
 - name: Create the retained repository root
   ansible.builtin.file:
     path: "{{ proxmox_backup_rest_root }}"
@@ -375,6 +373,9 @@
   ansible.builtin.unarchive:
     src: "/var/cache/rest-server-{{ proxmox_backup_rest_version }}.tar.gz"
     dest: "/opt/rest-server-{{ proxmox_backup_rest_version }}"
+    owner: root
+    group: root
+    mode: "0755"
     remote_src: true
     extra_opts: [--strip-components=1, --wildcards, "*/rest-server"]
     creates: "/opt/rest-server-{{ proxmox_backup_rest_version }}/rest-server"
@@ -387,6 +388,19 @@
     state: link
   notify: Restart rest-server
   when: proxmox_backup_retained_enabled
+
+- name: Deploy the rest-server unit
+  ansible.builtin.template:
+    src: restic-rest-server.service.j2
+    dest: /etc/systemd/system/restic-rest-server.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: [Reload systemd, Restart rest-server]
+
+# The user, repository root and binary above exist now, so the first start finds everything.
+- name: Apply rest-server unit changes
+  ansible.builtin.meta: flush_handlers
 
 # Disabling is manual (systemctl disable --now): the unit stays deployed but nothing starts it by default.
 - name: Enable the rest-server

@@ -26,6 +26,7 @@ PROC_MOUNTS = Path('/proc/mounts')
 LOCK = Path('/run/lock/homelab-backup.lock')
 PSTORE = Path('/var/lib/systemd/pstore')  # systemd-pstore archives each kernel crash here at boot
 LOG = []
+CHOWN_PROBLEMS = []  # a failed chown inside restic()'s finally cannot raise; main() reports these
 # soft: reads fail with EIO once the connection drops instead of blocking. A server that hangs while still
 # connected never times out over NFSv4; the unit's TimeoutStartSec bounds that.
 NFS_OPTIONS = 'ro,soft,nfsvers=4.1,nosuid,nodev,noexec'
@@ -112,6 +113,13 @@ def stale_mounts(proc_mounts, root='/srv/backup-src'):
 LOCAL_WRITES = ('forget', 'prune', 'check', 'unlock', 'copy')
 
 
+def chown_local(cfg):
+    local = cfg['retained']
+    result = run(['chown', '-R', f'{local["rest_user"]}:', local['repo']])
+    if result.returncode:
+        CHOWN_PROBLEMS.append(f'chown of {local["repo"]} failed ({result.returncode}): {result.stderr.strip()[-200:]}')
+
+
 def restic(cfg, *args, repo='offsite'):
     env = {'RESTIC_CACHE_DIR': f'/{cfg["pool"]}/cache'}  # env per call: the two repositories never mix
     if repo == 'local':
@@ -121,14 +129,14 @@ def restic(cfg, *args, repo='offsite'):
             return sh(['restic', *args], env)
         finally:
             if args[0] in LOCAL_WRITES:
-                run(['chown', '-R', f'{local["rest_user"]}:', local['repo']])
+                chown_local(cfg)
     sftp = f'sftp.command=ssh -F {CONF}/ssh_config storagebox -s sftp'
     env.update(RESTIC_REPOSITORY=cfg['repository'], RESTIC_PASSWORD_FILE=str(SECRETS / 'restic.pass'))
     try:
         return sh(['restic', '-o', sftp, *args], env)
     finally:
         if '--from-repo' in args:  # copy reads the local repository as root and leaves its locks there
-            run(['chown', '-R', f'{cfg["retained"]["rest_user"]}:', cfg['retained']['repo']])
+            chown_local(cfg)
 
 
 def clear_stale_locks(cfg):
@@ -338,7 +346,7 @@ def backup(cfg):
         problems += share_problems + dump_problems(entries, int(time.time()), cfg['dump_rules'])
         if shares:
             problems += upload(cfg, shares, 'nfs')
-        if cfg['retained']['enabled'] and cfg['retained']['copy']:
+        if cfg.get('retained', {}).get('enabled') and cfg['retained'].get('copy'):
             problems += copy_retained(cfg)
         return problems
     finally:
@@ -376,14 +384,15 @@ def maint(cfg):
         restic(cfg, 'forget', *group, '--tag', tag, '--keep-daily', '14', '--keep-weekly', '8', '--keep-monthly', '12')
     # Two: an upload that hits restic exit 3 still writes a vzdump snapshot, without the dump; keep the one before it.
     restic(cfg, 'forget', *group, '--tag', 'vzdump', '--keep-last', '2')
-    if cfg['retained']['enabled'] and cfg['retained']['copy']:
+    if cfg.get('retained', {}).get('enabled') and cfg['retained'].get('copy'):
         restic(cfg, 'forget', '--host', 'storage-01', '--tag', 'retained', '--group-by', 'host,paths',
                '--keep-daily', '14', '--keep-weekly', '8', '--keep-monthly', '12')
     restic(cfg, 'prune')
     restic(cfg, 'check', '--read-data-subset', '5%')
-    if cfg['retained']['enabled']:
+    if cfg.get('retained', {}).get('enabled'):
         # Only storage-01's snapshots are pruned, and only here: rest-server is append-only for the VM.
         lock = ['--retry-lock', '30m']
+        restic(cfg, 'unlock', repo='local')  # a killed storage-01 restic leaves locks; plain unlock keeps live ones
         restic(cfg, 'forget', *lock, '--host', 'storage-01', '--group-by', 'host,paths', '--keep-within', '14d',
                repo='local')
         restic(cfg, 'prune', *lock, repo='local')
@@ -431,7 +440,8 @@ def health(cfg):
                 problems.append(str(error))
     except RuntimeError as error:
         problems.append(str(error))
-    if cfg['retained']['enabled']:
+    if cfg.get('retained', {}).get('enabled'):
+        chown_local(cfg)  # self-heals ownership after a crash mid-run
         try:
             local = cfg['retained']
             inventory = json.loads(sh(['git', '--git-dir', local['inventory_git'], 'show',
@@ -460,6 +470,7 @@ def main(argv):
         return 2
     mode = argv[0]
     LOG.clear()
+    CHOWN_PROBLEMS.clear()
     url = read_env(SECRETS / 'healthchecks.env').get(CHECKS[mode], '').strip()
     ping(url, '/start')
     try:
@@ -469,6 +480,7 @@ def main(argv):
             problems = globals()[mode](json.loads((CONF / 'sources.json').read_text()))
     except Exception as error:  # report every failure to healthchecks.io instead of dying silently
         problems = [f'{type(error).__name__}: {error}']
+    problems += CHOWN_PROBLEMS
     for problem in problems:
         log('PROBLEM: ' + problem)
     ping(url, '/fail' if problems else '', '\n'.join(LOG[-50:]))

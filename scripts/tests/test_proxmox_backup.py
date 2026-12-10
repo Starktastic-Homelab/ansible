@@ -367,7 +367,8 @@ class RetainedTests(unittest.TestCase):
             host.install(m, tmp)
             self.assertEqual(m.main(['maint']), 0, m.LOG)
         local = [c for c, e in zip(host.calls, host.envs) if c[0] == 'restic' and e['RESTIC_REPOSITORY'] == RETAINED['repo']]
-        self.assertEqual([c[1] for c in local], ['forget', 'prune', 'check'])
+        self.assertEqual([c[1] for c in local], ['unlock', 'forget', 'prune', 'check'])
+        local = local[1:]
         forget = local[0]
         self.assertEqual(forget[forget.index('--host'):][:2], ['--host', 'storage-01'])
         self.assertEqual(forget[forget.index('--group-by') + 1], 'host,paths')
@@ -375,6 +376,56 @@ class RetainedTests(unittest.TestCase):
         self.assertEqual(local[2][local[2].index('--read-data-subset') + 1], '5%')
         for c in local:
             self.assertEqual(c[c.index('--retry-lock') + 1], '30m')
+
+    def test_maint_unlocks_local_before_forget(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.install(m, tmp)
+            self.assertEqual(m.main(['maint']), 0, m.LOG)
+        unlock = next(i for i, (c, e) in enumerate(zip(host.calls, host.envs))
+                      if c[:2] == ['restic', 'unlock'] and e['RESTIC_REPOSITORY'] == RETAINED['repo'])
+        self.assertEqual(host.calls[unlock + 1], ['chown', '-R', 'restic-rest:', RETAINED['repo']])
+        self.assertEqual(host.calls[unlock + 2][:2], ['restic', 'forget'])
+        self.assertNotIn('--remove-all', host.calls[unlock])
+
+    def test_chown_failure_is_a_problem(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.install(m, tmp)
+            orig = host.run
+            m.run = lambda argv, env=None: (subprocess.CompletedProcess(argv, 1, '', 'no such user')
+                                            if argv[0] == 'chown' else orig(argv, env))
+            self.assertEqual(m.main(['maint']), 1)
+        self.assertTrue([p for p in m.LOG if p.startswith('PROBLEM: chown of')], m.LOG)
+
+    def test_health_restores_local_ownership(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.local_snapshots = [snap('/srv/bk/retained/karakeep-data', 1), snap('/srv/bk/regen/tempo', 1)]
+            host.install(m, tmp)
+            m.run = lambda argv, env=None: (subprocess.CompletedProcess(argv, 0, json.dumps(RetainedTests.INVENTORY), '')
+                                            if argv[0] == 'git' else host.run(argv, env))
+            self.assertEqual(m.main(['health']), 0, m.LOG)
+        self.assertIn(['chown', '-R', 'restic-rest:', RETAINED['repo']], host.calls)
+
+    def test_missing_retained_key_means_disabled(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp)
+            host.install(m, tmp)
+            cfg = json.loads((tmp / 'sources.json').read_text())
+            del cfg['retained']
+            (tmp / 'sources.json').write_text(json.dumps(cfg))
+            for mode in ('maint', 'health'):
+                self.assertEqual(m.main([mode]), 0, m.LOG)
+        self.assertFalse([c for c in host.calls if c[0] == 'chown'])
 
     def test_maint_skips_local_when_disabled(self):
         m = script()

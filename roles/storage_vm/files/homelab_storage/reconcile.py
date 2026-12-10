@@ -381,6 +381,9 @@ def expire(cfg, id):
             if refusal := _boot_restore_unsettled():
                 raise RuntimeError(refusal)
             vgs, cluster = _state(cfg)
+            if any(id in v.backups for v in vgs.values()):  # raced a backup snapshot after expire-candidates
+                host.log(f'deferred: {id}: backup-busy')
+                return 0
             lio_ = lio.Lio()
             c = next((c for c in _pending(vgs, cluster, cfg, lio_) if c['id'] == id), None)
             if c is None:

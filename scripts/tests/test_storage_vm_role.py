@@ -1299,7 +1299,7 @@ class BackupRoleTests(unittest.TestCase):
     def test_service(self):
         out = render('storage-backup.service.j2', storage_vm_backup_memory_max='1G')
         for line in ('Type=oneshot', 'ExecStart=/usr/local/sbin/storage-backup run', 'Nice=19',
-                     'IOSchedulingClass=idle', 'MemoryMax=1G', 'TimeoutStartSec=5h', 'PrivateTmp=yes',
+                     'IOSchedulingClass=idle', 'MemoryMax=1G', 'TimeoutStartSec=5h', 'TimeoutStopSec=5min', 'PrivateTmp=yes',
                      'OOMPolicy=continue', 'KillMode=process'):
             self.assertIn(f'\n{line}\n', out)
 

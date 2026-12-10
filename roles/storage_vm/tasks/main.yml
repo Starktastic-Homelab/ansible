@@ -174,12 +174,18 @@
 
 # storage-backup: units only while enabled (no handler starts or restarts it). Turning it off later leaves the
 # installed timer running: stop and disable it by hand.
+- name: Find restic
+  ansible.builtin.stat:
+    path: /usr/bin/restic
+  register: storage_vm_restic
+  when: storage_vm_backup_enabled
+
+# The cache is refreshed only for the first install, so an apt mirror outage never fails a later run.
 - name: Install restic
   ansible.builtin.apt:
     name: restic
     state: present
-    update_cache: true
-    cache_valid_time: 86400
+    update_cache: "{{ not storage_vm_restic.stat.exists }}"
   when: storage_vm_backup_enabled
 
 - name: Install the storage-backup units

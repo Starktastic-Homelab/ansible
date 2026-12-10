@@ -14,5 +14,8 @@ MemoryMax={{ storage_vm_backup_memory_max }}
 TimeoutStartSec=5h
 # The default (stop) ends the run when restic hits MemoryMax: no later volume, no gauges, a _bk LV left behind.
 OOMPolicy=continue
-# restic's temp packs; its mounts under /srv/bk stay in this unit's mount namespace.
+# A stop or the timeout signals only storage-backup, which ends restic and removes the snapshot itself; an abandoned
+# (D-state) LVM child is never signalled (ADR 0017 F11).
+KillMode=process
+# restic's temp packs.
 PrivateTmp=yes

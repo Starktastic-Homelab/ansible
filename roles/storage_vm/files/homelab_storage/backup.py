@@ -2,6 +2,7 @@
 
 The LIO lock is held only around the snapshot's lvcreate and lvremove, never across mount, read or upload (4.3)."""
 import argparse
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -15,6 +16,22 @@ ETC = '/etc/storage-backup'
 PROM = 'storage-backup'
 SUCCESS = 'storage_backup_last_success_timestamp'
 ERRORS = (subprocess.SubprocessError, OSError)  # OSError covers the LIO lock's TimeoutError
+
+# SIGTERM (systemd stop or TimeoutStartSec; KillMode=process signals only us) stops the run after the current volume's
+# umount and snapshot remove. Only restic is interrupted: an LVM child killed mid-call can leave an LV suspended (F11).
+_stop = False
+_in_restic = False
+
+
+class Terminated(Exception):
+    pass
+
+
+def _on_sigterm(signum, frame):
+    global _stop
+    _stop = True
+    if _in_restic:
+        raise Terminated('SIGTERM')  # subprocess.run kills restic before this reaches one()
 
 
 def volumes(vgs):
@@ -47,6 +64,7 @@ def cleanup(vgs):
 
 def one(vg, id, vg_state):
     """Snapshot, mount ro, restic backup, unmount, remove. The error, or None."""
+    global _in_restic
     origin = vg_state.lvs[id].size_bytes
     mnt = Path(MOUNT_ROOT) / vg / id
     try:
@@ -60,12 +78,18 @@ def one(vg, id, vg_state):
         mnt.mkdir(parents=True, exist_ok=True)
         host.run(['mount', '-o', 'ro', f'/dev/{vg}/{id}{lvm.BACKUP_SUFFIX}', str(mnt)])
         mounted = True
+        if _stop:
+            raise Terminated('SIGTERM')
         # Any non-zero exit fails the volume, 3 (some files unreadable, e.g. a COW-full snapshot) included.
-        r = host.run(['restic', '--repository-file', f'{ETC}/repository', '--password-file', f'{ETC}/restic.pass',
-                      '--cacert', f'{ETC}/rest.crt', '--no-cache', 'backup', str(mnt), '--host', 'storage-01',
-                      '--tag', vg])
+        _in_restic = True
+        try:
+            r = host.run(['restic', '--repository-file', f'{ETC}/repository', '--password-file', f'{ETC}/restic.pass',
+                          '--cacert', f'{ETC}/rest.crt', '--no-cache', 'backup', str(mnt), '--host', 'storage-01',
+                          '--tag', vg])
+        finally:
+            _in_restic = False
         host.log(r.stdout.strip()[-500:])
-    except ERRORS as e:
+    except (*ERRORS, Terminated) as e:
         error = f'{vg}/{id}: {e}'
     try:
         if mounted:
@@ -84,6 +108,9 @@ def run():
     previous = metrics.read_labelled(PROM, SUCCESS)
     samples = []
     for vg, id in volumes(vgs):
+        if _stop:
+            errors.append('stopped by SIGTERM')
+            break
         error = one(vg, id, vgs[vg])
         if error:
             errors.append(error)
@@ -104,6 +131,9 @@ def main(argv=None):
     sub = p.add_subparsers(dest='cmd', required=True)
     sub.add_parser('run').add_argument('--config', default=str(config.PATH))  # read at call time: tests patch it
     args = p.parse_args(argv)
+    global _stop
+    _stop = False
+    previous = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         with host.Flock(RUN_LOCK, timeout=0):
             host.CONFIG = config.load(args.config)
@@ -111,3 +141,5 @@ def main(argv=None):
     except (config.ConfigError, OSError) as e:
         host.log(f'error: {e}')
         return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)

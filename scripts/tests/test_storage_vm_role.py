@@ -1300,20 +1300,31 @@ class BackupRoleTests(unittest.TestCase):
         out = render('storage-backup.service.j2', storage_vm_backup_memory_max='1G')
         for line in ('Type=oneshot', 'ExecStart=/usr/local/sbin/storage-backup run', 'Nice=19',
                      'IOSchedulingClass=idle', 'MemoryMax=1G', 'TimeoutStartSec=5h', 'PrivateTmp=yes',
-                     'OOMPolicy=continue'):
+                     'OOMPolicy=continue', 'KillMode=process'):
             self.assertIn(f'\n{line}\n', out)
 
     def test_units_and_restic_only_when_enabled(self):
         tasks = role_tasks()
         gated = [t for t in tasks if 'storage-backup.' in str(t.get('loop')) or module(t, 'apt')
+                 or 'restic' in str(module(t, 'stat') or '')
                  or 'storage-backup.timer' in str(module(t, 'systemd') or '')]
-        self.assertEqual([t['name'] for t in gated], ['Install restic', 'Install the storage-backup units',
+        self.assertEqual([t['name'] for t in gated], ['Find restic', 'Install restic', 'Install the storage-backup units',
                                                        'Enable the storage-backup timer'])
         for t in gated:
             self.assertEqual(t['when'], 'storage_vm_backup_enabled', t['name'])
         self.assertEqual(by_name(tasks, 'Install the storage-backup units')['loop'],
                          ['storage-backup.service', 'storage-backup.timer'])
-        self.assertEqual(module(by_name(tasks, 'Install restic'), 'apt')['name'], 'restic')
+        apt = module(by_name(tasks, 'Install restic'), 'apt')
+        self.assertEqual(apt['name'], 'restic')
+        # Refresh the cache only for the first install: a host with restic never needs the network.
+        self.assertNotIn('cache_valid_time', apt)
+        find = by_name(tasks, 'Find restic')
+        self.assertEqual(module(find, 'stat')['path'], '/usr/bin/restic')
+        self.assertEqual((find['register'], find['when']), ('storage_vm_restic', 'storage_vm_backup_enabled'))
+        for exists, refresh in ((True, False), (False, True)):
+            got = Templar(variables={'storage_vm_restic': {'stat': {'exists': exists}}}).template(
+                trust_as_template(apt['update_cache']))
+            self.assertIs(got, refresh)
         enable = module(by_name(tasks, 'Enable the storage-backup timer'), 'systemd')
         self.assertEqual(enable, {'name': 'storage-backup.timer', 'enabled': True, 'state': 'started',
                                   'daemon_reload': True})

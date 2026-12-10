@@ -5,9 +5,12 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -238,6 +241,40 @@ class BackupTest(unittest.TestCase):
         with mock.patch.object(host, 'LIO_LOCK', busy):
             self.assertIsNotNone(backup.one('retained', 'a', vgstate(created=['a'], lvs=['a'])))
         self.assertEqual(f.events, [])
+
+    def test_sigterm_stops_restic_and_cleans_up(self):
+        # A real child stands in for restic; SIGTERM arrives while it runs (systemd stop, KillMode=process).
+        f = Fake(self, {'retained': vgstate(created=['a', 'b'], lvs=['a', 'b']), 'regen': vgstate()})
+        fake_run, real_run = f.run, subprocess.run
+
+        def run(argv, check=True, **kw):
+            r = fake_run(argv, check, **kw)
+            if argv[0] == 'restic':
+                threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+                real_run(['sleep', '30'], check=True)  # killed by subprocess.run when the handler raises
+            return r
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        start = time.monotonic()
+        with mock.patch.object(host, 'run', run):
+            self.assertEqual(self.cli(f), 1)
+        self.assertLess(time.monotonic() - start, 10)  # the child did not run its 30 s
+        self.assertEqual(f.names()[-4:], ['umount', 'lock', 'remove_snapshot', 'unlock'])
+        self.assertEqual(len(f.find('restic')), 1)  # b never started
+        self.assertIn('storage_backup_last_run_success 0\n', f.prom())
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)  # main restores the old handler
+
+    def test_sigterm_outside_restic_never_interrupts_lvm(self):
+        f = Fake(self, {'retained': vgstate(created=['a', 'b'], lvs=['a', 'b']), 'regen': vgstate()})
+        snapshot = f.snapshot
+
+        def term_during_snapshot(vg, id, size):
+            os.kill(os.getpid(), signal.SIGTERM)  # handled at once in the main thread: must only set the flag
+            snapshot(vg, id, size)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        with mock.patch.object(lvm, 'snapshot', term_during_snapshot):
+            self.assertEqual(self.cli(f), 1)
+        self.assertEqual(len(f.find('snapshot')), 1)
+        self.assertEqual(f.names()[-4:], ['umount', 'lock', 'remove_snapshot', 'unlock'])
 
 
 class ReadLabelledTest(unittest.TestCase):

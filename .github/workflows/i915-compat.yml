@@ -99,7 +99,7 @@ jobs:
 
       - name: Report on the pull request
         if: github.event_name == 'pull_request'
-        uses: marocchino/sticky-pull-request-comment@v3.0.5
+        uses: marocchino/sticky-pull-request-comment@v4.0.0
         with:
           header: i915-driver-check
           path: report.md

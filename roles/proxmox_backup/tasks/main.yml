@@ -28,7 +28,7 @@
       - item.stat.mode | default('') == '0600'
     fail_msg: >-
       /etc/homelab-backup/{{ item.item }} must be a root-owned regular file with mode 0600. Place it by hand from the
-      key kit; never regenerate a lost secret.
+      key kit; never regenerate a lost secret (garage.curlrc excepted: create a new read-only Garage key).
   loop: "{{ proxmox_backup_secret_stats.results }}"
   loop_control:
     label: "{{ item.item }}"
@@ -64,9 +64,9 @@
     - proxmox_backup_enabled
     - proxmox_backup_truenas_drift | length > 0
 
-- name: Install restic, git and the NFS client
+- name: Install restic, git, curl and the NFS client
   ansible.builtin.apt:
-    name: [restic, git, nfs-common]
+    name: [restic, git, curl, nfs-common]
     state: present
     update_cache: true
 

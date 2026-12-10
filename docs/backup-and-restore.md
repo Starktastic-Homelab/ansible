@@ -10,6 +10,7 @@ flowchart LR
     TN["TrueNAS<br/>apps/k3s-block, apps/pv"] -->|"snapshots + push replication<br/>(raw, still encrypted)"| USB["usbbk (portable SSD on pve)<br/>usbbk/tn/k3s-block, usbbk/tn/pv"]
     IM["TrueNAS main/immich"] -->|"read-only NFS"| PVE
     VZ["vzdump VM100 + VM300"] --> USB
+    GA["Garage on VM300<br/>bucket terraform-state"] -->|"S3, read-only key"| PVE
     USB --> PVE["homelab-backup<br/>(restic on pve)"]
     PVE -->|"SFTP, port 23"| SB["Hetzner Storage Box<br/>restic repository"]
     PVE -.->|pings| HC["healthchecks.io"]
@@ -22,12 +23,13 @@ flowchart LR
   off-site copy is restic reading the share live over a read-only NFS mount (originals are write-once).
 - **Off-site copy (24 h RPO):** `/usr/local/sbin/homelab-backup backup` refuses a replica older than 8 h, mounts
   the newest `auto-*` snapshot of each replica read-only under `/srv/backup-src/`, mirrors the five repos into
-  `/usbbk/git`, and uploads three restic snapshots, each with `--host pve`:
+  `/usbbk/git`, copies every `*.tfstate` object from Garage on VM300 into
+  `/srv/backup-src/tfstate`, and uploads three restic snapshots, each with `--host pve`:
 
 | Tag | Contents |
 |---|---|
-| `daily` | `/srv/backup-src/{k3s-block,pv}`, `/etc` (including `/etc/pve`), `/usbbk/git`, `/root`; minus `/etc/homelab-backup` and the excludes in `/etc/homelab-backup.d/excludes.txt` (the storage VM's regen disk `images/9998/vm-9998-disk-1.raw`, see **Re-initialise an excluded image**; Immich `thumbs/` and `encoded-video/`; `/etc/homelab-dispatch`, the workflow dispatch token, restorable from the vault) |
-| `vzdump` | the newest `vzdump-qemu-300-*.vma` (Garage Terraform state). The VM100 dump stays local. |
+| `daily` | `/srv/backup-src/{k3s-block,pv}`, `/srv/backup-src/tfstate` (both Terraform states, from Garage with `garage.curlrc`), `/etc` (including `/etc/pve`), `/usbbk/git`, `/root`; minus `/etc/homelab-backup` and the excludes in `/etc/homelab-backup.d/excludes.txt` (the storage VM's regen disk `images/9998/vm-9998-disk-1.raw`, see **Re-initialise an excluded image**; Immich `thumbs/` and `encoded-video/`; `/etc/homelab-dispatch`, the workflow dispatch token, restorable from the vault) |
+| `vzdump` | the newest `vzdump-qemu-300-*.vma` (Garage itself; the Terraform state's weekly fallback). The VM100 dump stays local. |
 | `nfs` | `/srv/backup-src/immich`, uploaded last so a broken share can't hold back the others |
 
 - **Deletion protection:** Storage Box automatic snapshots, weekly, managed only from the Hetzner Console.
@@ -98,6 +100,7 @@ the off-site-only DR known gaps.
     than 26 h
   - a VM100 or VM300 vzdump older than 8 days
   - a failed git mirror
+  - a Terraform state that won't list, download or parse; its last good copy stays and still uploads
   - an Immich share that won't mount or lacks `upload/.immich`
   - restic exit 3: the snapshot was written without the files it couldn't read
 
@@ -123,9 +126,10 @@ journalctl -u homelab-backup@backup.service | grep -E 'PROBLEM|Added to the repo
 
 ## Secrets
 
-All five live only in `/etc/homelab-backup/` on `pve` (directory `0700`, files `0600`, root). They never go in
+All six live only in `/etc/homelab-backup/` on `pve` (directory `0700`, files `0600`, root). They never go in
 git, Ansible Vault, CI or logs, and restic excludes the directory. The role checks they exist and refuses loose
-modes; it never creates them. Place a lost one by hand from Ben's copy.
+modes; it never creates them. Place a lost one by hand from Ben's copy; `garage.curlrc` is
+the exception: replace it with a new Garage key.
 
 | File | What |
 |---|---|
@@ -134,6 +138,7 @@ modes; it never creates them. Place a lost one by hand from Ben's copy.
 | `healthchecks.env` | ping URLs as `HC_BACKUP=`, `HC_MAINT=`, `HC_HEALTH=` |
 | `apps.key` | TrueNAS `apps` encryption key (opens the raw replicas) |
 | `usbbk.key` | `usbbk` pool key (hex) |
+| `garage.curlrc` | read-only Garage key for bucket `terraform-state`, as the curl config line `user = "<key id>:<secret>"`. Lost: create a new key on VM300 (`garage key create pve-backup-tfstate`, then `garage bucket allow --read terraform-state --key pve-backup-tfstate`) instead of restoring it |
 
 Ben keeps copies in iCloud Keychain, together with the Storage Box sub-account password, the Hetzner login and
 2FA recovery codes, the Ansible Vault password and the GitHub recovery codes. The key kit
@@ -244,6 +249,21 @@ ls -ls /usbbk/restore/srv/backup-src/k3s-block/images/9998/
 Then put it in place as in steps 1, 3 and 4 above (including the rollback copy), copying from `/usbbk/restore/srv/backup-src/...`, and remove
 the restored copy afterwards. For one app's files, apps `storage-vm-restore.md` "Off-site restic restore" takes the
 same file. Files from `apps/pv` restore the same way from `/srv/backup-src/pv/...`.
+
+### Terraform state
+
+Each `daily` snapshot holds every `*.tfstate` object in Garage's bucket `terraform-state` at
+`/srv/backup-src/tfstate/<key>`. The VM300 dump in tag `vzdump` holds Garage itself and is up to a week old.
+
+```bash
+R restore <snapshot-id> --target /usbbk/restore --include /srv/backup-src/tfstate
+ls -lR /usbbk/restore/srv/backup-src/tfstate
+```
+
+With a working Garage (a restored VM300, or a fresh one whose keys then go into the terraform repo's secrets), run
+`terraform init` and `terraform state push <file>` in the matching root (`storage/` for `storage/terraform.tfstate`),
+then a plan in each root: expect no changes. Remove the restored copy afterwards. A key deleted from the bucket keeps
+its last staged copy on `pve` until someone removes it by hand.
 
 ### Whole apps-pool loss
 
@@ -358,7 +378,8 @@ drop both entries carrying the drill key's comment, keep both `pve-restic` entri
 4. Rebuild in order: TrueNAS from the key kit's config, then `pve` from `/etc` in tag `daily` and this repo, then
    the cluster from git (the mirrors are in tag `daily` under `/usbbk/git`), the storage VM's retained disk from tag
    `daily` (the regen disk has no off-site copy, see **Re-initialise an excluded image**), Immich from tag `nfs`, and
-   Garage's Terraform state from the VM300 dump in tag `vzdump`.
+   the Terraform state from tag `daily` (see **Terraform state**); the VM300 dump in tag `vzdump` is only for Garage
+   itself.
 
 If the repository itself was wiped, the weekly Storage Box snapshots under `/.zfs/snapshot/` are read-only copies
 of it (restore one in the Hetzner Console). Reading a repository straight from there is untested.

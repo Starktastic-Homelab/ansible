@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="624" viewBox="0 0 1100 624" role="img" aria-labelledby="t d">
   <title id="t">Backup path: three streams from the host to one off-site restic repository</title>
-  <desc id="d">Three streams leave the host. First, TrueNAS snapshots apps/k3s-block and apps/pv every six hours and replicates them raw into usbbk/tn on the encrypted USB pool usbbk; restic uploads them, with /etc, /root and mirrors of the five repositories, as the snapshot tagged daily. Second, a weekly vzdump on Sundays at 01:00 writes VM 100 and VM 300 to usbbk-vz; restic uploads the newest VM 300 dump as the snapshot tagged vzdump, and the VM 100 dump stays local. Third, the Immich originals on main/immich have no copy on usbbk; restic reads the share over read-only NFS and uploads it last as the snapshot tagged nfs. All three go to a restic repository on a Hetzner Storage Box over SFTP, which keeps its own weekly snapshots against deletion. Three systemd timers on the Proxmox host drive this, in Asia/Jerusalem time: homelab-backup-backup.timer daily at 04:30, homelab-backup-maint.timer on Sundays at 05:30, and homelab-backup-health.timer hourly. Every run pings healthchecks.io, which holds the checks pve-backup, pve-backup-maint and pve-health and alerts by email.</desc>
+  <desc id="d">Three streams leave the host. First, TrueNAS snapshots apps/k3s-block and apps/pv every six hours and replicates them raw into usbbk/tn on the encrypted USB pool usbbk; restic uploads them, with /etc, /root, mirrors of the five repositories and the Terraform state fetched from Garage on VM 300, as the snapshot tagged daily. Second, a weekly vzdump on Sundays at 01:00 writes VM 100 and VM 300 to usbbk-vz; restic uploads the newest VM 300 dump (Garage itself) as the snapshot tagged vzdump, and the VM 100 dump stays local. Third, the Immich originals on main/immich have no copy on usbbk; restic reads the share over read-only NFS and uploads it last as the snapshot tagged nfs. All three go to a restic repository on a Hetzner Storage Box over SFTP, which keeps its own weekly snapshots against deletion. Three systemd timers on the Proxmox host drive this, in Asia/Jerusalem time: homelab-backup-backup.timer daily at 04:30, homelab-backup-maint.timer on Sundays at 05:30, and homelab-backup-health.timer hourly. Every run pings healthchecks.io, which holds the checks pve-backup, pve-backup-maint and pve-health and alerts by email.</desc>
   <defs>
     <radialGradient id="ga"><stop offset="0" stop-color="#3B82F6" stop-opacity=".55"/><stop offset="1" stop-color="#3B82F6" stop-opacity="0"/></radialGradient>
     <radialGradient id="gb"><stop offset="0" stop-color="#6366F1" stop-opacity=".45"/><stop offset="1" stop-color="#6366F1" stop-opacity="0"/></radialGradient>
@@ -130,8 +130,8 @@
   <text class="t2" x="370" y="207" font-size="12.5">raw replicas, kept 2 weeks</text>
   <rect class="card" x="622" y="142" width="216" height="80" rx="16"/><rect class="rim" x="622.5" y="142.5" width="215" height="79" rx="15.5"/>
   <text class="t1 mono" x="636" y="167" font-size="13.5" font-weight="700">daily</text>
-  <text class="t2" x="636" y="188" font-size="12.5">replicas, /etc, /root and</text>
-  <text class="t2" x="636" y="205" font-size="12.5">mirrors of the five repos</text>
+  <text class="t2" x="636" y="188" font-size="12.5">replicas, /etc, /root, repo</text>
+  <text class="t2" x="636" y="205" font-size="12.5">mirrors, Terraform state</text>
 
   <!-- stream 2: vzdump -->
   <rect class="card" x="30" y="236" width="230" height="70" rx="16"/><rect class="rim" x="30.5" y="236.5" width="229" height="69" rx="15.5"/>

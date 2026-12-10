@@ -36,7 +36,7 @@
     create_namespace: true
     update_repo_cache: true
     wait: true
-    wait_timeout: 10m0s
+    timeout: 10m0s
     # The ArgoCD controller (field-manager "argocd-controller") claims
     # .data.context and .metadata.labels.app.kubernetes.io/name on
     # argocd-notifications-cm, so a client-side apply dies on those conflicts.

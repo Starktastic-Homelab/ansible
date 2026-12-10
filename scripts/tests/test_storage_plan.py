@@ -1,5 +1,6 @@
 """Offline checks for the pure reconcile decisions, one per row of the ADR reconcile table."""
 import sys
+import dataclasses
 import unittest
 from pathlib import Path
 
@@ -51,6 +52,14 @@ class PlanTest(unittest.TestCase):
         d = run([vol(size=2 * GI)], vg([ledger.tag_created('a')], {'a': GI}))
         self.assertIn(('extend', 'a'), kinds(d))
         self.assertEqual([a.size_bytes for a in d.actions if a.kind == 'extend'], [2 * GI])
+
+    def test_extend_deferred_while_backup_snapshot(self):
+        r = dataclasses.replace(vg([ledger.tag_created('a')], {'a': GI}), backups={'a': GI})
+        d = run([vol(size=2 * GI)], r)
+        self.assertEqual(kinds(d), [('export', 'a')])
+        self.assertEqual(d.deferred, [plan.Refusal('a', 'backup-busy')])
+        self.assertEqual(d.refusals, [])
+        self.assertFalse(d.fail)
 
     def test_shrink_refused(self):
         d = run([vol(size=GI)], vg([ledger.tag_created('a')], {'a': 2 * GI}))

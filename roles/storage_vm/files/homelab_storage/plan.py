@@ -19,6 +19,7 @@ class VgState:
     lvs: dict = field(default_factory=dict)  # id -> LvState
     present: bool = True
     free_bytes: int | None = None  # None = not read: the free-space check is skipped (plan fixtures only)
+    backups: dict = field(default_factory=dict)  # origin id -> size of its <id>_bk snapshot LV (not in lvs)
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ class Refusal:
 class Decision:
     actions: list = field(default_factory=list)
     refusals: list = field(default_factory=list)
+    deferred: list = field(default_factory=list)  # Refusal 'backup-busy': skipped, never fails the run
     fail: bool = False
 
 
@@ -115,6 +117,9 @@ def decide(volumes, vgs, cluster, removed_ok=2):
             d.refusals.append(Refusal(v.id, 'other-vg-unread'))
             continue
         acts, reason, fail = _entry(v, own, other, oname)
+        if v.id in own.backups and any(a.kind == 'extend' for a in acts):  # a snapshot pins the origin's size
+            acts = [a for a in acts if a.kind != 'extend']
+            d.deferred.append(Refusal(v.id, 'backup-busy'))
         d.fail |= fail
         if reason:
             d.refusals.append(Refusal(v.id, reason))

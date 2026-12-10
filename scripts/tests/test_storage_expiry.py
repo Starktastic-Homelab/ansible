@@ -66,6 +66,11 @@ class ExpiryTest(Base):
         self.assertEqual(self.run_cli('expire', '--id', 'a')[0], 1)
         self.assertEqual(self.f.find('lvremove'), [])
 
+    def test_expiry_skips_id_with_backup_snapshot(self):
+        f = self.fake()
+        f.vgs['retained']['lvs']['a_bk'] = {'size': 1 << 30, 'tags': set()}
+        self.assertEqual(self.candidates(), [])
+
     def test_hold_create_skips(self):
         self.fake(holds=['hold_create'])
         self.assertEqual(self.candidates(), [])

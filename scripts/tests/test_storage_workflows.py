@@ -294,6 +294,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(evaluate(gauges['if'], {('ready', 'ready'): 'false', ('ready', 'gauges'): 'false'}))
         self.assertFalse(any(s.get('name') == 'Write host gauges' for s in steps('storage-expiry.yml')))
 
+    def test_reconcile_reads_both_inventories(self):
+        # The backup secret copy delegates to pve, which is only in inventory/hosts.yml.
+        run = playbook_step('storage.yml', 'storage.yml')['run'].replace('\\\n', ' ')
+        self.assertIn('-i inventory/proxmox.yml -i inventory/hosts.yml', ' '.join(run.split()))
+        self.assertIn('sshpass', run)
+
     def test_dry_run_before_lock_then_apply_then_release(self):
         ss = steps('storage.yml')
         order = [step('storage.yml', id='ready'), playbook_step('storage.yml', 'storage-dry-run.yml'),

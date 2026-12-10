@@ -24,3 +24,6 @@ storage_vm_ssh_sources:
 storage_vm_pv_devices:
   retained: /dev/disk/by-id/virtio-retained
   regen: /dev/disk/by-id/virtio-regen
+# Retained-volume backup (ADR 0017 D43): restic runs at 03/09/15/21:26 to pve's rest-server; storage.yml copies the
+# three secrets from pve (both inventories, .github/workflows/storage.yml). Enabled 2026-12-10 after the lab (Task 4).
+storage_vm_backup_enabled: true

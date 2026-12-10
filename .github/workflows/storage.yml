@@ -254,11 +254,14 @@ jobs:
             echo 'acquired=true' >> "$GITHUB_OUTPUT"
           fi
 
+      # Both inventories: with storage_vm_backup_enabled the play reads the backup secrets on pve (proxmox_hosts is only
+      # in inventory/hosts.yml; pve logs in with its vaulted password, hence sshpass).
       - name: Reconcile under the lock
         if: steps.lock.outputs.acquired == 'true' || steps.adopt.outputs.adopted == 'true'
         run: |
           python3 maintenance-helper/scripts/maintenance_lock.py verify
-          ansible-playbook -i inventory/proxmox.yml \
+          command -v sshpass >/dev/null || { apt-get update && apt-get install -y sshpass; }
+          ansible-playbook -i inventory/proxmox.yml -i inventory/hosts.yml \
             --vault-password-file .vault_pass \
             --private-key private_key.pem \
             -e @storage-approvals.json \

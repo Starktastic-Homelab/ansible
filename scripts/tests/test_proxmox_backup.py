@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 import unittest
+from urllib.parse import unquote
+from xml.sax.saxutils import escape
 import yaml
 from ansible.parsing.dataloader import DataLoader
 from ansible.plugins.loader import filter_loader, init_plugin_loader
@@ -17,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 ROLE = ROOT / 'roles/proxmox_backup'
 NOW = 1_800_000_000
 H = 3600
+STATE = json.dumps({'version': 4, 'terraform_version': '1.17.3', 'serial': 7, 'lineage': 'l-1', 'outputs': {},
+                    'resources': []})
+STORAGE_STATE = json.dumps({'version': 4, 'terraform_version': '1.17.3', 'serial': 3, 'lineage': 'l-2', 'outputs': {},
+                            'resources': []})
 
 def script():
     spec = importlib.util.spec_from_file_location('homelab_backup', ROLE / 'files/homelab-backup.py')
@@ -97,10 +103,17 @@ def guest_reads(live, rc=0, exitcode=0):
                         for method, value in live.items()]}
 
 class FakeHost:
-    """Stands in for zpool/zfs/mount/git/restic; records every command in order."""
+    """Stands in for zpool/zfs/mount/git/restic/curl; records every command in order. curl serves Garage's bucket
+    terraform-state from `tfstate` (key -> body); `s3_rc` fails the listing ('listing') or one key."""
     def __init__(self, tmp, snapshot_age_s=H, pool='ONLINE', mounts='', nfs_sources=(), vzdump=False,
-                 restic_rc=None, nfs_mount_rc=0, disk=True):
+                 restic_rc=None, nfs_mount_rc=0, disk=True, tfstate=None, s3_rc=None, truncated=False, listing=None):
         self.calls, self.pings = [], []
+        self.tfstate = {'terraform.tfstate': STATE} if tfstate is None else tfstate
+        self.s3_rc = s3_rc or {}
+        contents = ''.join(f'<Contents><Key>{escape(key)}</Key></Contents>' for key in self.tfstate)
+        self.listing = listing if listing is not None else (
+            '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            f'<Name>terraform-state</Name><IsTruncated>{str(truncated).lower()}</IsTruncated>{contents}</ListBucketResult>')
         if disk:
             (tmp / 'disk').write_text('')
         self.restic_rc, self.nfs_mount_rc = restic_rc or {}, nfs_mount_rc
@@ -119,10 +132,20 @@ class FakeHost:
             'git_repos': ['https://example.invalid/apps.git'],
             'sources': [{'dataset': 'usbbk/tn/pv', 'mount': 'pv', 'raw_key': True}],
             'nfs_sources': list(nfs_sources),
+            'tfstate_s3': {'endpoint': 'http://garage.invalid:3900', 'region': 'main', 'bucket': 'terraform-state'},
             'dump_rules': [{'glob': str(dumps / 'pg_dumpall_*.sql.gz'), 'max_age_h': 10**9, 'min_count': 1}]}))
 
     def run(self, argv):
         self.calls.append(list(argv))
+        if argv[0] == 'curl':
+            url = argv[-1]
+            if url.endswith('?list-type=2'):
+                rc, out = self.s3_rc.get('listing', 0), self.listing
+            else:
+                key = unquote(url.split('/terraform-state/', 1)[1])
+                rc, out = self.s3_rc.get(key, 0), self.tfstate.get(key, '')
+            return subprocess.CompletedProcess(argv, rc, '' if rc else out,
+                                               f'curl: ({rc}) The requested URL returned error\n' if rc else '')
         if argv[:3] == ['mount', '-t', 'nfs'] and self.nfs_mount_rc:
             return subprocess.CompletedProcess(argv, self.nfs_mount_rc, '', 'mount.nfs: Connection refused\n')
         if argv[0] == 'restic' and 'backup' in argv:
@@ -354,6 +377,115 @@ class ResticTests(unittest.TestCase):
         for line in lines:
             self.assertFalse(retained == line or retained.startswith(line.rstrip('/') + '/')
                              or fnmatch.fnmatch(retained, line), line)
+
+class TfstateTests(unittest.TestCase):
+    """The Terraform state in Garage on VM300 goes off-site daily with the replicas (design 2026-12-10)."""
+    @staticmethod
+    def backup(tmp, **host_args):
+        m = script()
+        host = FakeHost(tmp, **host_args)
+        host.install(m, tmp)
+        return m, host, m.main(['backup'])
+
+    @staticmethod
+    def daily(host):
+        return next((c for c in host.calls if c[:1] == ['restic'] and 'backup' in c and c[c.index('--tag') + 1] == 'daily'),
+                    None)
+
+    @staticmethod
+    def problems(m):
+        return [line for line in m.LOG if line.startswith('PROBLEM: ')]
+
+    def test_state_is_staged_root_only_before_the_daily_upload(self):
+        states = {'terraform.tfstate': STATE, 'storage/terraform.tfstate': STORAGE_STATE, 'plans/k3s.tfplan': 'plan'}
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            m, host, code = self.backup(tmp, tfstate=states)
+            self.assertEqual(code, 0, m.LOG)
+            staged = tmp / 'src/tfstate'
+            self.assertEqual((staged / 'terraform.tfstate').read_text(), STATE)
+            self.assertEqual((staged / 'storage/terraform.tfstate').read_text(), STORAGE_STATE)
+            self.assertEqual(list(staged.rglob('*.tfplan')), [])
+            self.assertEqual(list(staged.rglob('.*.tmp')), [], 'no temp file is left behind')
+            # tnrepl has a shell on this host, and state can hold secrets.
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o700)
+            for name in ('terraform.tfstate', 'storage/terraform.tfstate'):
+                self.assertEqual((staged / name).stat().st_mode & 0o777, 0o600, name)
+        curls = [i for i, c in enumerate(host.calls) if c[:1] == ['curl']]
+        self.assertEqual(len(curls), 3, 'one listing and the two states; the plan file is never fetched')
+        self.assertLess(curls[-1], host.calls.index(self.daily(host)))
+        # Inside /srv/backup-src, so the daily path set (and restic's parent snapshot) stays the same.
+        self.assertEqual(self.daily(host)[-4:], [str(tmp / 'src'), '/etc', str(tmp / 'git'), '/root'])
+
+    def test_a_bad_download_keeps_the_last_good_copy_and_fails_the_run(self):
+        bad = {'rc 22': dict(s3_rc={'terraform.tfstate': 22}),
+               'not json': dict(tfstate={'terraform.tfstate': 'garbage-body-7f3a'}),
+               'no lineage': dict(tfstate={'terraform.tfstate': json.dumps({'version': 4, 'serial': 8, 'x': 'hunter2'})}),
+               'version 3': dict(tfstate={'terraform.tfstate': json.dumps({'version': 3, 'serial': 8, 'lineage': 'l-9'})})}
+        for case, host_args in bad.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                tmp = Path(d)
+                (tmp / 'src/tfstate').mkdir(parents=True)
+                (tmp / 'src/tfstate/terraform.tfstate').write_text(STATE)
+                m, host, code = self.backup(tmp, **host_args)
+                self.assertEqual((tmp / 'src/tfstate/terraform.tfstate').read_text(), STATE)
+                self.assertNotEqual(code, 0)
+                self.assertIn(('https://hc.invalid/b', '/fail'), host.pings)
+                self.assertTrue(any('terraform.tfstate' in p for p in self.problems(m)), self.problems(m))
+                self.assertIsNotNone(self.daily(host), 'yesterday\'s copy still goes off-site')
+                # The log goes to healthchecks.io: it names the key and the reason, never any of the state.
+                for secret in ('garbage-body-7f3a', 'hunter2', 'l-9', 'l-1'):
+                    self.assertFalse([line for line in m.LOG if secret in line], secret)
+
+    def test_unreachable_garage_empty_or_truncated_listing_is_a_problem_not_a_stop(self):
+        cases = {'unreachable': dict(s3_rc={'listing': 7}), 'no state keys': dict(tfstate={'plans/k3s.tfplan': 'plan'}),
+                 'truncated': dict(truncated=True), 'empty body': dict(listing=''), 'html': dict(listing='<html>')}
+        for case, host_args in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                m, host, code = self.backup(Path(d), **host_args)
+                self.assertNotEqual(code, 0)
+                self.assertTrue(any(p.startswith('PROBLEM: terraform state:') for p in self.problems(m)), self.problems(m))
+                self.assertIsNotNone(self.daily(host))
+
+    def test_keys_that_escape_the_staging_dir_are_refused(self):
+        # The bucket is written from the CI box; its key names must not choose where root writes on pve.
+        bad = ['../evil.tfstate', '/abs.tfstate', 'a/../../b.tfstate']
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            m, host, code = self.backup(tmp, tfstate=dict({key: STATE for key in bad}, **{'terraform.tfstate': STATE}))
+            self.assertNotEqual(code, 0)
+            for key in bad:
+                self.assertEqual(sum(key in p for p in self.problems(m)), 1, (key, self.problems(m)))
+            self.assertEqual((tmp / 'src/tfstate/terraform.tfstate').read_text(), STATE)
+            self.assertEqual([p for p in tmp.rglob('*') if p.name in ('evil.tfstate', 'abs.tfstate', 'b.tfstate')], [])
+        fetched = [c[-1] for c in host.calls if c[:1] == ['curl'] and not c[-1].endswith('?list-type=2')]
+        self.assertEqual(fetched, ['http://garage.invalid:3900/terraform-state/terraform.tfstate'])
+
+    def test_curl_reads_the_key_from_a_file_and_is_bounded(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            m, host, code = self.backup(tmp, tfstate={'terraform.tfstate': STATE, 'storage/terraform.tfstate': STORAGE_STATE})
+            self.assertEqual(code, 0, m.LOG)
+        curls = [c for c in host.calls if c[:1] == ['curl']]
+        self.assertEqual(len(curls), 3)
+        for argv in curls:
+            # tnrepl has a shell on pve: the key stays in a root-only file, never in argv (or the logged command).
+            self.assertEqual(argv[argv.index('-K') + 1], str(tmp / 'garage.curlrc'))
+            self.assertFalse({'-u', '--user'} & set(argv), argv)
+            self.assertEqual(argv[argv.index('--aws-sigv4') + 1], 'aws:amz:main:s3')
+            self.assertTrue(argv[1].startswith('-') and 'f' in argv[1], argv)  # an HTTP error is a failure
+            self.assertIn('--max-time', argv)  # VM300 down must not hold the run
+            self.assertIn('--max-filesize', argv)
+            self.assertTrue(argv[-1].startswith('http://garage.invalid:3900/terraform-state'), argv)
+        self.assertIn('http://garage.invalid:3900/terraform-state/storage/terraform.tfstate', [c[-1] for c in curls])
+
+    def test_role_wires_the_state_copy(self):
+        # Read live 2026-12-10: Garage on VM300 (10.9.9.10, same /24 as pve), [s3_api] s3_region = "main".
+        s3 = {'endpoint': 'http://10.9.9.10:3900', 'region': 'main', 'bucket': 'terraform-state'}
+        self.assertEqual(defaults()['proxmox_backup_tfstate_s3'], s3)
+        self.assertEqual(json.loads(render('sources.json.j2'))['tfstate_s3'], s3)
+        self.assertIn('garage.curlrc', defaults()['proxmox_backup_secrets'])
+        self.assertIn('curl', task('Install restic, git, curl and the NFS client')['ansible.builtin.apt']['name'])
 
 class HostSafetyTests(unittest.TestCase):
     def test_import_unit_never_blocks_boot(self):

@@ -47,7 +47,7 @@ proxmox_backup_excludes:
   # The dispatch token (roles/proxmox_workflow_dispatch) is restorable from the vault; never upload it.
   - /etc/homelab-dispatch
 
-# Weekly VM300 dump (Garage Terraform state); vzdump runs with --compress 0, so the archive is a plain .vma.
+# Weekly VM300 dump (Garage itself; the Terraform state also goes daily, below); vzdump runs with --compress 0, so the archive is a plain .vma.
 proxmox_backup_vzdump_glob: /usbbk/vz/dump/vzdump-qemu-300-*.vma
 proxmox_backup_dump_rules:
   - { glob: /srv/backup-src/pv/databases/pg-backup/pg_dumpall_*.sql.gz, max_age_h: 26, min_count: 1 }
@@ -59,6 +59,10 @@ proxmox_backup_dump_rules:
   - { glob: "{{ proxmox_backup_vzdump_glob }}", max_age_h: 192, min_count: 1 }
   # Weekly TrueNAS (VM100) boot-disk dump: stays local (the key kit holds its config), but must keep arriving.
   - { glob: /usbbk/vz/dump/vzdump-qemu-100-*.vma, max_age_h: 192, min_count: 1 }
+
+# Every *.tfstate object in Garage on VM300, fetched before each daily upload with the read-only key in
+# /etc/homelab-backup/garage.curlrc. Read live 2026-12-10: [s3_api] s3_region "main", port 3900, same /24 as pve.
+proxmox_backup_tfstate_s3: { endpoint: "http://10.9.9.10:3900", region: main, bucket: terraform-state }
 
 proxmox_backup_git_repos:
   - https://github.com/Starktastic-Homelab/packer.git
@@ -72,7 +76,7 @@ proxmox_backup_schedules:
   maint: "Sun *-*-* 05:30:00"
   health: hourly
 
-proxmox_backup_secrets: [restic.pass, id_storagebox, healthchecks.env, apps.key, usbbk.key]
+proxmox_backup_secrets: [restic.pass, id_storagebox, healthchecks.env, apps.key, usbbk.key, garage.curlrc]
 
 # Weekly vzdump of TrueNAS (VM 100) and VM 300 to usbbk-vz. Options are pvesh flags; only these are managed.
 proxmox_backup_vzdump_job:

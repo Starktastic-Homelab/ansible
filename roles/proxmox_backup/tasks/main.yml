@@ -64,9 +64,9 @@
     - proxmox_backup_enabled
     - proxmox_backup_truenas_drift | length > 0
 
-- name: Install restic, git and the NFS client
+- name: Install restic, git, curl and the NFS client
   ansible.builtin.apt:
-    name: [restic, git, nfs-common]
+    name: [restic, git, curl, nfs-common]
     state: present
     update_cache: true
 

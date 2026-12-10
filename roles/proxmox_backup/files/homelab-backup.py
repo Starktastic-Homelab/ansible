@@ -13,7 +13,9 @@ import subprocess
 import sys
 import time
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import quote
 
 CONF = Path('/etc/homelab-backup.d')
 SECRETS = Path('/etc/homelab-backup')
@@ -206,6 +208,74 @@ def mirror(cfg):
     return problems
 
 
+def s3_argv(cfg, key=None):
+    """curl signs with the read-only Garage key in garage.curlrc (-K), so the key never shows in argv or the log."""
+    s3 = cfg['tfstate_s3']
+    url = f'{s3["endpoint"].rstrip("/")}/{s3["bucket"]}' + (f'/{quote(key, safe="/")}' if key else '?list-type=2')
+    return ['curl', '-fsS', '--max-time', '120', '--max-filesize', '64M', '-K', str(SECRETS / 'garage.curlrc'),
+            '--aws-sigv4', f'aws:amz:{s3["region"]}:s3', url]
+
+
+def state_keys(listing):
+    """The *.tfstate keys in an S3 ListObjectsV2 reply, and whether it is truncated. Raises ParseError on non-XML."""
+    root = ET.fromstring(listing)
+    texts = lambda name: [e.text or '' for e in root.iter() if e.tag.rpartition("}")[2] == name]
+    return [key for key in texts('Key') if key.endswith('.tfstate')], texts('IsTruncated') == ['true']
+
+
+def state_problem(text):
+    try:
+        state = json.loads(text)
+    except ValueError:
+        return 'not JSON'
+    if not (isinstance(state, dict) and state.get('version') == 4 and isinstance(state.get('lineage'), str)
+            and state['lineage'] and isinstance(state.get('serial'), int)):
+        return 'not Terraform state (version 4 with a lineage and a serial)'
+    return None
+
+
+def tfstate(cfg):
+    """Copy every Terraform state in Garage (VM300) into MOUNT_ROOT/tfstate, which the daily snapshot already holds.
+    A failure keeps the last good copy. Problems name the key and the reason, never the state: the log goes to
+    healthchecks.io."""
+    base = MOUNT_ROOT / 'tfstate'
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        base.chmod(0o700)  # tnrepl has a shell here, and state can hold secrets
+        listing = run(s3_argv(cfg))
+        if listing.returncode:
+            return [f'terraform state: listing failed, curl exited {listing.returncode}: {listing.stderr.strip()[-300:]}']
+        # shortcut: first page only (1000 keys), paginate if a bucket ever nears that
+        keys, truncated = state_keys(listing.stdout)
+    except (OSError, ET.ParseError) as error:
+        return [f'terraform state: listing failed: {type(error).__name__}: {error}']
+    if truncated:
+        return ['terraform state: the bucket listing is truncated; nothing copied']
+    if not keys:
+        return ['terraform state: no *.tfstate object in the bucket']
+    problems = []
+    for key in keys:
+        if Path(key).is_absolute() or '..' in Path(key).parts:
+            problems.append(f'terraform state: refused key {key!r}, which leaves {base}')
+            continue
+        fetched = run(s3_argv(cfg, key))
+        problem = (f'curl exited {fetched.returncode}: {fetched.stderr.strip()[-300:]}' if fetched.returncode
+                   else state_problem(fetched.stdout))
+        if not problem:
+            target = base / key
+            temp = target.with_name(f'.{target.name}.tmp')
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temp.write_text(fetched.stdout)
+                temp.chmod(0o600)
+                os.replace(temp, target)
+            except OSError as error:
+                problem = f'write failed: {error}'
+        if problem:
+            problems.append(f'terraform state: {key} kept its last good copy: {problem}')
+    return problems
+
+
 def backup(cfg):
     if problems := crash_problems() + pool_problems(cfg):
         raise Refused('; '.join(problems))
@@ -218,7 +288,7 @@ def backup(cfg):
                 sh(['zfs', 'load-key', '-L', f'file://{SECRETS}/apps.key', dataset])
             sh(['mount', '-t', 'zfs', '-o', 'ro', fresh_snapshot(cfg, listing, dataset), mount_point(source['mount'])])
         clear_stale_locks(cfg)  # after the freshness refusals, so a refused run never touches the repository
-        problems = mirror(cfg) + upload(cfg, [str(MOUNT_ROOT), '/etc', cfg['git_dir'], '/root'], 'daily')
+        problems = mirror(cfg) + tfstate(cfg) + upload(cfg, [str(MOUNT_ROOT), '/etc', cfg['git_dir'], '/root'], 'daily')
         if dumps := glob.glob(cfg['vzdump_glob']):
             problems += upload(cfg, [max(dumps, key=os.path.getmtime)], 'vzdump')
         # Shares go last, in their own snapshot, so a slow or broken share can't hold back the uploads above.

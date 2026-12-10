@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# Inside storage_ready.py's snapshots windows, so scheduled storage.yml runs stay clear. A missed run is skipped.
+[Unit]
+Description=Run storage-backup every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 03,09,15,21:26:00 Asia/Jerusalem
+Persistent=false
+
+[Install]
+WantedBy=timers.target

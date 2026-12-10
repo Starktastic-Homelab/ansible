@@ -52,6 +52,7 @@
     - { path: /usr/local/lib/homelab-storage, mode: "0755" }
     - { path: /etc/homelab-storage, mode: "0755" }
     - { path: /etc/storage-fencer, mode: "0700" }
+    - { path: /etc/storage-backup, mode: "0700" }
     - { path: /etc/systemd/system/nftables.service.d, mode: "0755" }
     - { path: /etc/systemd/system/rtslib-fb-targetctl.service.d, mode: "0755" }
 
@@ -87,6 +88,15 @@
     - storage-reconcile
     - storage-fencer
   notify: Restart storage-fencer
+
+# Its own task: the fencer does not run it, so a change restarts nothing.
+- name: Install the storage-backup wrapper
+  ansible.builtin.copy:
+    src: storage-backup
+    dest: /usr/local/sbin/storage-backup
+    owner: root
+    group: root
+    mode: "0755"
 
 - name: Write the storage config
   ansible.builtin.template:
@@ -161,6 +171,42 @@
     enabled: true
     state: started
     daemon_reload: true
+
+# storage-backup: units only while enabled (no handler starts or restarts it). Turning it off later leaves the
+# installed timer running: stop and disable it by hand.
+- name: Find restic
+  ansible.builtin.stat:
+    path: /usr/bin/restic
+  register: storage_vm_restic
+  when: storage_vm_backup_enabled
+
+# The cache is refreshed only for the first install, so an apt mirror outage never fails a later run.
+- name: Install restic
+  ansible.builtin.apt:
+    name: restic
+    state: present
+    update_cache: "{{ not storage_vm_restic.stat.exists }}"
+  when: storage_vm_backup_enabled
+
+- name: Install the storage-backup units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - storage-backup.service
+    - storage-backup.timer
+  when: storage_vm_backup_enabled
+
+- name: Enable the storage-backup timer
+  ansible.builtin.systemd:
+    name: storage-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: storage_vm_backup_enabled
 
 # Reload systemd, then nftables (loading the fenced set), before the token copy and the reconcile.
 - name: Apply unit and ruleset changes before the reconcile

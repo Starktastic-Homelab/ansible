@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 import unittest
 from urllib.parse import unquote
@@ -106,8 +107,9 @@ class FakeHost:
     """Stands in for zpool/zfs/mount/git/restic/curl; records every command in order. curl serves Garage's bucket
     terraform-state from `tfstate` (key -> body); `s3_rc` fails the listing ('listing') or one key."""
     def __init__(self, tmp, snapshot_age_s=H, pool='ONLINE', mounts='', nfs_sources=(), vzdump=False,
-                 restic_rc=None, nfs_mount_rc=0, disk=True, tfstate=None, s3_rc=None, truncated=False, listing=None):
-        self.calls, self.pings = [], []
+                 restic_rc=None, nfs_mount_rc=0, disk=True, tfstate=None, s3_rc=None, truncated=False, listing=None,
+                 retained=None):
+        self.calls, self.pings, self.envs = [], [], []
         self.tfstate = {'terraform.tfstate': STATE} if tfstate is None else tfstate
         self.s3_rc = s3_rc or {}
         contents = ''.join(f'<Contents><Key>{escape(key)}</Key></Contents>' for key in self.tfstate)
@@ -116,7 +118,7 @@ class FakeHost:
             f'<Name>terraform-state</Name><IsTruncated>{str(truncated).lower()}</IsTruncated>{contents}</ListBucketResult>')
         if disk:
             (tmp / 'disk').write_text('')
-        self.restic_rc, self.nfs_mount_rc = restic_rc or {}, nfs_mount_rc
+        self.restic_rc, self.nfs_mount_rc, self.local_snapshots = restic_rc or {}, nfs_mount_rc, []
         self.snapshot_age_s, self.pool, self.mounts = snapshot_age_s, pool, tmp / 'mounts'
         self.mounts.write_text(mounts)
         (tmp / 'healthchecks.env').write_text('HC_BACKUP=https://hc.invalid/b\nHC_HEALTH=https://hc.invalid/h\n')
@@ -133,10 +135,12 @@ class FakeHost:
             'sources': [{'dataset': 'usbbk/tn/pv', 'mount': 'pv', 'raw_key': True}],
             'nfs_sources': list(nfs_sources),
             'tfstate_s3': {'endpoint': 'http://garage.invalid:3900', 'region': 'main', 'bucket': 'terraform-state'},
-            'dump_rules': [{'glob': str(dumps / 'pg_dumpall_*.sql.gz'), 'max_age_h': 10**9, 'min_count': 1}]}))
+            'dump_rules': [{'glob': str(dumps / 'pg_dumpall_*.sql.gz'), 'max_age_h': 10**9, 'min_count': 1}],
+            'retained': retained or {'enabled': False}}))
 
-    def run(self, argv, text=True):
+    def run(self, argv, text=True, env=None):
         self.calls.append(list(argv))
+        self.envs.append(env)
         if argv[0] == 'curl':
             url = argv[-1]
             if url.endswith('?list-type=2'):
@@ -151,6 +155,8 @@ class FakeHost:
             return subprocess.CompletedProcess(argv, rc, out, err)
         if argv[:3] == ['mount', '-t', 'nfs'] and self.nfs_mount_rc:
             return subprocess.CompletedProcess(argv, self.nfs_mount_rc, '', 'mount.nfs: Connection refused\n')
+        if argv[0] == 'restic' and 'snapshots' in argv:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.local_snapshots), '')
         if argv[0] == 'restic' and 'backup' in argv:
             rc = self.restic_rc.get(argv[argv.index('--tag') + 1], 0)
             out = '' if rc else 'Files: 1 new\nAdded to the repository: 1.000 KiB (512 B stored)\nprocessed 1 files\n'
@@ -236,6 +242,303 @@ class DumpTests(unittest.TestCase):
         missing = script().dump_problems([], NOW, [rule])
         self.assertEqual(len(missing), 1, missing)
         self.assertTrue(missing[0].startswith('missing:'), missing)
+
+RETAINED = {'enabled': True, 'copy': False, 'repo': '/usbbk/rest/storage-01/retained', 'rest_user': 'restic-rest',
+            'inventory_git': '/usbbk/git/apps.git', 'inventory_path': 'infrastructure/base-configs/files/retained-volumes.json'}
+
+def iso(age_h):
+    return time.strftime('%Y-%m-%dT%H:%M:%S.123456789+00:00', time.gmtime(NOW - age_h * H))
+
+def snap(path, age_h, host='storage-01'):
+    return {'hostname': host, 'paths': [path], 'time': iso(age_h)}
+
+class RetainedTests(unittest.TestCase):
+    INVENTORY = [{'id': 'karakeep-data', 'class': 'retained'}, {'id': 'tempo', 'class': 'regenerable'}]
+
+    def test_retained_freshness_ok(self):
+        snaps = [snap('/srv/bk/retained/karakeep-data', 1), snap('/srv/bk/regen/tempo', 7)]
+        self.assertEqual(script().retained_freshness(self.INVENTORY, snaps, NOW), [])
+
+    def test_retained_freshness_stale(self):
+        snaps = [snap('/srv/bk/retained/karakeep-data', 9), snap('/srv/bk/retained/karakeep-data', 20),
+                 snap('/srv/bk/regen/tempo', 1)]
+        problems = script().retained_freshness(self.INVENTORY, snaps, NOW)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn('karakeep-data', problems[0])
+
+    def test_retained_freshness_missing(self):
+        problems = script().retained_freshness(self.INVENTORY, [snap('/srv/bk/regen/tempo', 1)], NOW)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn('karakeep-data', problems[0])
+        # another host's snapshot of the same path does not count
+        other = [snap('/srv/bk/retained/karakeep-data', 1, host='pve'), snap('/srv/bk/regen/tempo', 1)]
+        self.assertEqual(len(script().retained_freshness(self.INVENTORY, other, NOW)), 1)
+
+    def test_retained_freshness_regen_path(self):
+        # class regenerable lives under /srv/bk/regen; the retained path does not satisfy it
+        wrong = [snap('/srv/bk/retained/tempo', 1), snap('/srv/bk/retained/karakeep-data', 1)]
+        problems = script().retained_freshness(self.INVENTORY, wrong, NOW)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn('/srv/bk/regen/tempo', problems[0])
+
+    def test_health_reports_stale_local_snapshots_only_when_enabled(self):
+        m = script()
+        for retained, expected in [(RETAINED, 1), (None, 0)]:
+            with tempfile.TemporaryDirectory() as d:
+                tmp = Path(d)
+                host = FakeHost(tmp, retained=retained)
+                host.local_snapshots = [snap('/srv/bk/retained/karakeep-data', 9), snap('/srv/bk/regen/tempo', 1)]
+                orig = host.run
+
+                def run(argv, text=True, env=None, orig=orig, host=host):
+                    if argv[0] == 'git':
+                        host.calls.append(list(argv))
+                        return subprocess.CompletedProcess(argv, 0, json.dumps(RetainedTests.INVENTORY), '')
+                    return orig(argv, text=text, env=env)
+                host.run = run
+                host.install(m, tmp)
+                self.assertEqual(m.main(['health']), 1 if expected else 0, m.LOG)
+            snapshot_calls = [c for c in host.calls if c[:1] == ['restic']]
+            self.assertEqual(len(snapshot_calls), expected)
+            if expected:  # read-only: must not leave a root-owned lock in the rest-server's repo
+                self.assertIn('--no-lock', snapshot_calls[0])
+                self.assertEqual(snapshot_calls[0][snapshot_calls[0].index('--host') + 1], 'storage-01')
+                git = next(c for c in host.calls if c[:1] == ['git'])
+                self.assertEqual(git, ['git', '--git-dir', RETAINED['inventory_git'], 'show',
+                                       'main:' + RETAINED['inventory_path']])
+                self.assertEqual(len([p for p in m.LOG if p.startswith('PROBLEM')]), 1)
+
+    def test_restic_local_env_isolated(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.install(m, tmp)
+            cfg = json.loads((tmp / 'sources.json').read_text())
+            m.restic(cfg, 'snapshots', repo='local')
+            m.restic(cfg, 'snapshots')
+        local, env = host.calls[0], host.envs[0]
+        self.assertEqual(env['RESTIC_REPOSITORY'], RETAINED['repo'])
+        self.assertTrue(env['RESTIC_PASSWORD_FILE'].endswith('retained.pass'))
+        self.assertEqual(env['RESTIC_CACHE_DIR'], '/usbbk/cache')
+        self.assertFalse([a for a in local if 'sftp' in a])
+        env = host.envs[1]  # the off-site call after it
+        self.assertEqual(env['RESTIC_REPOSITORY'], 'sftp:storagebox:repo')
+        self.assertTrue(env['RESTIC_PASSWORD_FILE'].endswith('restic.pass'))
+        self.assertTrue([a for a in host.calls[1] if 'sftp.command' in a])
+        self.assertNotIn('retained.pass', ' '.join(host.calls[1]) + json.dumps(env))
+        self.assertNotIn('RESTIC_REPOSITORY', os.environ)
+
+    def test_local_repo_ownership_restored(self):
+        m = script()
+        for failing in (False, True):
+            with tempfile.TemporaryDirectory() as d:
+                tmp = Path(d)
+                host = FakeHost(tmp, retained=RETAINED)
+                host.install(m, tmp)
+                cfg = json.loads((tmp / 'sources.json').read_text())
+                orig = host.run
+
+                def run(argv, text=True, env=None, orig=orig, failing=failing, host=host):
+                    if argv[0] == 'restic':
+                        host.calls.append(list(argv))
+                        return subprocess.CompletedProcess(argv, 1 if failing else 0, '', 'boom')
+                    return orig(argv, text=text, env=env)
+                m.run = run
+                for sub in ('forget', 'prune', 'check', 'copy'):
+                    host.calls.clear()
+                    try:
+                        m.restic(cfg, sub, repo='local')
+                    except RuntimeError:
+                        self.assertTrue(failing)
+                    self.assertEqual(host.calls[-1], ['chown', '-R', 'restic-rest:', RETAINED['repo']], (sub, failing))
+                host.calls.clear()  # read-only listings need none
+                try:
+                    m.restic(cfg, 'snapshots', '--no-lock', repo='local')
+                except RuntimeError:
+                    pass
+                self.assertEqual([c[0] for c in host.calls], ['restic'])
+
+    def test_maint_local_forget(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.install(m, tmp)
+            self.assertEqual(m.main(['maint']), 0, m.LOG)
+        local = [c for c, e in zip(host.calls, host.envs) if c[0] == 'restic' and e['RESTIC_REPOSITORY'] == RETAINED['repo']]
+        self.assertEqual([c[1] for c in local], ['unlock', 'forget', 'prune', 'check'])
+        local = local[1:]
+        forget = local[0]
+        self.assertEqual(forget[forget.index('--host'):][:2], ['--host', 'storage-01'])
+        self.assertEqual(forget[forget.index('--group-by') + 1], 'host,paths')
+        self.assertEqual(forget[forget.index('--keep-within') + 1], '14d')
+        self.assertEqual(local[2][local[2].index('--read-data-subset') + 1], '5%')
+        for c in local:
+            self.assertEqual(c[c.index('--retry-lock') + 1], '30m')
+
+    def test_maint_unlocks_local_before_forget(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.install(m, tmp)
+            self.assertEqual(m.main(['maint']), 0, m.LOG)
+        unlock = next(i for i, (c, e) in enumerate(zip(host.calls, host.envs))
+                      if c[:2] == ['restic', 'unlock'] and e['RESTIC_REPOSITORY'] == RETAINED['repo'])
+        self.assertEqual(host.calls[unlock + 1], ['chown', '-R', 'restic-rest:', RETAINED['repo']])
+        self.assertEqual(host.calls[unlock + 2][:2], ['restic', 'forget'])
+        self.assertNotIn('--remove-all', host.calls[unlock])
+
+    def test_chown_failure_is_a_problem(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.install(m, tmp)
+            orig = host.run
+            m.run = lambda argv, text=True, env=None: (subprocess.CompletedProcess(argv, 1, '', 'no such user')
+                                            if argv[0] == 'chown' else orig(argv, text=text, env=env))
+            self.assertEqual(m.main(['maint']), 1)
+        self.assertTrue([p for p in m.LOG if p.startswith('PROBLEM: chown of')], m.LOG)
+
+    def test_health_restores_local_ownership(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=RETAINED)
+            host.local_snapshots = [snap('/srv/bk/retained/karakeep-data', 1), snap('/srv/bk/regen/tempo', 1)]
+            host.install(m, tmp)
+            inventory = json.dumps(RetainedTests.INVENTORY)
+            m.run = lambda argv, text=True, env=None: (subprocess.CompletedProcess(argv, 0, inventory, '')
+                                                       if argv[0] == 'git' else host.run(argv, text=text, env=env))
+            self.assertEqual(m.main(['health']), 0, m.LOG)
+        self.assertIn(['chown', '-R', 'restic-rest:', RETAINED['repo']], host.calls)
+
+    def test_missing_retained_key_means_disabled(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp)
+            host.install(m, tmp)
+            cfg = json.loads((tmp / 'sources.json').read_text())
+            del cfg['retained']
+            (tmp / 'sources.json').write_text(json.dumps(cfg))
+            for mode in ('maint', 'health'):
+                self.assertEqual(m.main([mode]), 0, m.LOG)
+        self.assertFalse([c for c in host.calls if c[0] == 'chown'])
+
+    def test_maint_skips_local_when_disabled(self):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp)
+            host.install(m, tmp)
+            self.assertEqual(m.main(['maint']), 0, m.LOG)
+        self.assertFalse([c for c in host.calls if c[0] == 'chown'])
+
+    def test_sources_json_retained_defaults_off(self):
+        retained = json.loads(render('sources.json.j2'))['retained']
+        self.assertEqual(retained, dict(RETAINED, enabled=False))
+        self.assertIs(defaults()['proxmox_backup_retained_copy'], False)
+
+    def test_secrets_checked_only_when_enabled(self):
+        self.assertEqual(defaults()['proxmox_backup_retained_secrets'], ['retained.pass', 'retained-rest.pass',
+                         'retained-rest.htpasswd', 'retained-rest.crt', 'retained-rest.key'])
+        self.assertFalse(runs('Inspect retained backup secrets'))
+        self.assertTrue(runs('Inspect retained backup secrets', proxmox_backup_retained_enabled=True))
+        self.assertFalse(runs('Install the rest-server release binary'))
+        self.assertTrue(runs('Install the rest-server release binary', proxmox_backup_retained_enabled=True))
+
+    def run_copy(self, command, retained, snapshots=(), copy_rc=0):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=retained)
+            host.local_snapshots = list(snapshots)
+            host.install(m, tmp)
+            orig = host.run
+
+            def run(argv, text=True, env=None):
+                if argv[0] == 'restic' and 'copy' in argv and copy_rc:
+                    host.calls.append(list(argv))
+                    return subprocess.CompletedProcess(argv, copy_rc, '', 'boom')
+                return orig(argv, text=text, env=env)
+            m.run = run
+            code = m.main([command])
+        return host, m, code
+
+    def test_backup_copies_newest_per_volume(self):
+        snaps = [snap('/srv/bk/retained/a', 30), snap('/srv/bk/retained/a', 6), snap('/srv/bk/retained/b', 5)]
+        host, m, code = self.run_copy('backup', dict(RETAINED, copy=True), snaps)
+        self.assertEqual(code, 0, m.LOG)
+        listing = next(c for c in host.calls if c[0] == 'restic' and 'snapshots' in c)
+        self.assertIn('--no-lock', listing)
+        self.assertEqual(listing[listing.index('--tag') + 1], 'retained')
+        copies = [c for c in host.calls if c[0] == 'restic' and 'copy' in c]
+        self.assertEqual([c[c.index('--path') + 1] for c in copies], ['/srv/bk/retained/a', '/srv/bk/retained/b'])
+        for c in copies:
+            self.assertEqual(c[c.index('copy') + 1:c.index('--path')],
+                             ['--from-repo', RETAINED['repo'], '--from-password-file', f'{m.SECRETS}/retained.pass',
+                              '--host', 'storage-01', '--tag', 'retained'])
+            self.assertEqual(c[-1], 'latest')
+        last_upload = max(i for i, c in enumerate(host.calls) if c[:1] == ['restic'] and 'backup' in c)
+        self.assertLess(last_upload, next(i for i, c in enumerate(host.calls) if 'copy' in c))
+        last_copy = max(i for i, c in enumerate(host.calls) if 'copy' in c)
+        self.assertEqual(host.calls[last_copy + 1], ['chown', '-R', 'restic-rest:', RETAINED['repo']])
+
+    def test_copy_error_is_a_problem_and_later_paths_still_copy(self):
+        snaps = [snap('/srv/bk/retained/a', 1), snap('/srv/bk/retained/b', 1)]
+        host, m, code = self.run_copy('backup', dict(RETAINED, copy=True), snaps, copy_rc=1)
+        self.assertEqual(code, 1)
+        self.assertEqual(len([c for c in host.calls if 'copy' in c]), 2)
+        self.assertEqual(len([l for l in m.LOG if l.startswith('PROBLEM: retained copy of /srv/bk/retained/')]), 2)
+
+    def test_maint_offsite_forget_storage01(self):
+        host, m, code = self.run_copy('maint', dict(RETAINED, copy=True))
+        self.assertEqual(code, 0, m.LOG)
+        restics = [c for c, e in zip(host.calls, host.envs)
+                   if c[0] == 'restic' and e['RESTIC_REPOSITORY'] == 'sftp:storagebox:repo']
+        forget = next(c for c in restics if 'forget' in c and 'storage-01' in c)
+        self.assertEqual(forget[forget.index('forget') + 1:],
+                         ['--host', 'storage-01', '--tag', 'retained', '--group-by', 'host,paths',
+                          '--keep-daily', '14', '--keep-weekly', '8', '--keep-monthly', '12'])
+        self.assertLess(restics.index(forget), next(i for i, c in enumerate(restics) if 'prune' in c))
+
+    def test_no_copy_when_disabled(self):
+        for retained in ({'enabled': False}, RETAINED, dict(RETAINED, enabled=False, copy=True)):
+            for command in ('backup', 'maint'):
+                host, m, code = self.run_copy(command, retained)
+                self.assertEqual(code, 0, m.LOG)
+                self.assertFalse([c for c in host.calls if 'copy' in c or ('retained' in c and 'forget' in c
+                                  and 'sftp' in str(c))], (retained, command))
+
+    def test_rest_server_unit_deploys_only_when_enabled(self):
+        self.assertFalse(runs('Deploy the rest-server unit'))
+        self.assertTrue(runs('Deploy the rest-server unit', proxmox_backup_retained_enabled=True))
+
+    def test_rest_server_unit(self):
+        unit = render('restic-rest-server.service.j2')
+        for needle in ('--append-only', '--private-repos', '--tls', '--path /usbbk/rest', '--listen 10.9.9.20:8000',
+                       'IPAddressDeny=any', 'IPAddressAllow=10.9.9.40/32', 'RequiresMountsFor=/usbbk',
+                       'User=restic-rest', 'Requires=usbbk-import.service', 'ConditionPathIsMountPoint=/usbbk'):
+            self.assertIn(needle, unit)
+        self.assertIn('usbbk-import.service', next(l for l in unit.splitlines() if l.startswith('After=')))
+
+    def test_rest_server_setup_precedes_unit_and_pool_is_guarded(self):
+        names = [t['name'] for t in tasks()]
+        unit = names.index('Deploy the rest-server unit')
+        for before in ('Create the rest-server user', 'Create the retained repository root',
+                       'Install the rest-server release binary', 'Point rest-server at the pinned release'):
+            self.assertLess(names.index(before), unit, before)
+        self.assertLess(unit, names.index('Apply rest-server unit changes'))
+        self.assertLess(names.index('Apply rest-server unit changes'), names.index('Enable the rest-server'))
+        self.assertLess(names.index('Require the backup pool to be mounted'),
+                        names.index('Create the retained repository root'))
+        self.assertEqual(task('Require the backup pool to be mounted')['ansible.builtin.command']['argv'],
+                         ['mountpoint', '-q', '/{{ proxmox_backup_pool }}'])
+        self.assertFalse(runs('Require the backup pool to be mounted'))
+        self.assertTrue(runs('Require the backup pool to be mounted', proxmox_backup_retained_enabled=True))
 
 class ResticTests(unittest.TestCase):
     def test_restic_argv_has_excludes_tag_and_one_snapshot(self):

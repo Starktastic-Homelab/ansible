@@ -54,6 +54,7 @@ on:
       - 'storage-host-metrics.yml'
       - 'scripts/tests/test_storage_vm_role.py'
       - 'scripts/tests/test_storage_reconcile.py'
+      - 'scripts/tests/test_storage_backup.py'
 
 # Serialize deploys: never cancel an in-progress run (a deploy interrupted
 # mid `helm upgrade` leaves the release in a pending-* state). Queue instead.

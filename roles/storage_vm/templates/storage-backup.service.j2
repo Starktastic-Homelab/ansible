@@ -1,0 +1,23 @@
+# {{ ansible_managed }}
+# One restic backup run over every ledgered LV (retained-backup design 4.2); started only by storage-backup.timer.
+[Unit]
+Description=Back up the storage VM's volumes with restic
+After=network-online.target rtslib-fb-targetctl.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/storage-backup run
+Nice=19
+IOSchedulingClass=idle
+MemoryMax={{ storage_vm_backup_memory_max }}
+TimeoutStartSec=5h
+# Cleanup may wait up to 120 s on the LIO lock before it removes the snapshot.
+TimeoutStopSec=5min
+# The default (stop) ends the run when restic hits MemoryMax: no later volume, no gauges, a _bk LV left behind.
+OOMPolicy=continue
+# A stop or the timeout signals only storage-backup, which ends restic and removes the snapshot itself; an abandoned
+# (D-state) LVM child is never signalled (ADR 0017 F11).
+KillMode=process
+# restic's temp packs.
+PrivateTmp=yes

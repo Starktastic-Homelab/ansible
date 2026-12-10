@@ -11,9 +11,11 @@ import json
 import os
 import subprocess
 import sys
+import re
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -24,6 +26,7 @@ PROC_MOUNTS = Path('/proc/mounts')
 LOCK = Path('/run/lock/homelab-backup.lock')
 PSTORE = Path('/var/lib/systemd/pstore')  # systemd-pstore archives each kernel crash here at boot
 LOG = []
+CHOWN_PROBLEMS = []  # a failed chown inside restic()'s finally cannot raise; main() reports these
 # soft: reads fail with EIO once the connection drops instead of blocking. A server that hangs while still
 # connected never times out over NFSv4; the unit's TimeoutStartSec bounds that.
 NFS_OPTIONS = 'ro,soft,nfsvers=4.1,nosuid,nodev,noexec'
@@ -41,13 +44,13 @@ def log(message):
     print(message, flush=True)
 
 
-def run(argv, text=True):
+def run(argv, text=True, env=None):
     log('$ ' + ' '.join(argv))
-    return subprocess.run(argv, capture_output=True, text=text)
+    return subprocess.run(argv, capture_output=True, text=text, env={**os.environ, **env} if env else None)
 
 
-def sh(argv):
-    result = run(argv)
+def sh(argv, env=None):
+    result = run(argv, env=env)
     if result.returncode:
         error = RuntimeError(f'{" ".join(argv[:2])} exited {result.returncode}: {result.stderr.strip()[-500:]}')
         error.returncode = result.returncode  # upload() tells restic's incomplete snapshot (3) from a failure
@@ -105,11 +108,35 @@ def stale_mounts(proc_mounts, root='/srv/backup-src'):
     return sorted((p for p in points if p.startswith(root.rstrip('/') + '/')), reverse=True)
 
 
-def restic(cfg, *args):
+# Local-repo subcommands that write. restic runs as root and writes 0600/0700 files, which would lock out
+# rest-server (its own user) from the new packs and locks.
+LOCAL_WRITES = ('forget', 'prune', 'check', 'unlock', 'copy')
+
+
+def chown_local(cfg):
+    local = cfg['retained']
+    result = run(['chown', '-R', f'{local["rest_user"]}:', local['repo']])
+    if result.returncode:
+        CHOWN_PROBLEMS.append(f'chown of {local["repo"]} failed ({result.returncode}): {result.stderr.strip()[-200:]}')
+
+
+def restic(cfg, *args, repo='offsite'):
+    env = {'RESTIC_CACHE_DIR': f'/{cfg["pool"]}/cache'}  # env per call: the two repositories never mix
+    if repo == 'local':
+        local = cfg['retained']
+        env.update(RESTIC_REPOSITORY=local['repo'], RESTIC_PASSWORD_FILE=str(SECRETS / 'retained.pass'))
+        try:
+            return sh(['restic', *args], env)
+        finally:
+            if args[0] in LOCAL_WRITES:
+                chown_local(cfg)
     sftp = f'sftp.command=ssh -F {CONF}/ssh_config storagebox -s sftp'
-    os.environ.update(RESTIC_REPOSITORY=cfg['repository'], RESTIC_PASSWORD_FILE=str(SECRETS / 'restic.pass'),
-                      RESTIC_CACHE_DIR=f'/{cfg["pool"]}/cache')
-    return sh(['restic', '-o', sftp, *args])
+    env.update(RESTIC_REPOSITORY=cfg['repository'], RESTIC_PASSWORD_FILE=str(SECRETS / 'restic.pass'))
+    try:
+        return sh(['restic', '-o', sftp, *args], env)
+    finally:
+        if '--from-repo' in args:  # copy reads the local repository as root and leaves its locks there
+            chown_local(cfg)
 
 
 def clear_stale_locks(cfg):
@@ -319,9 +346,32 @@ def backup(cfg):
         problems += share_problems + dump_problems(entries, int(time.time()), cfg['dump_rules'])
         if shares:
             problems += upload(cfg, shares, 'nfs')
+        if cfg.get('retained', {}).get('enabled') and cfg['retained'].get('copy'):
+            problems += copy_retained(cfg)
         return problems
     finally:
         unmount_all()
+
+
+def copy_retained(cfg):
+    """Copy the newest local snapshot of each retained path off-site. Per path, so snapshots that Sunday's off-site
+    forget dropped are never sent again; regen snapshots are never copied."""
+    local = cfg['retained']
+    try:
+        # --no-lock: read-only, and a root-owned lock would sit in the rest-server's repository.
+        snapshots = json.loads(restic(cfg, 'snapshots', '--json', '--host', 'storage-01', '--tag', 'retained',
+                                      '--no-lock', repo='local'))
+        paths = sorted({path for s in snapshots for path in s['paths']})
+    except (RuntimeError, ValueError, KeyError) as error:
+        return [f'retained copy: listing the local repository failed: {error}']
+    problems = []
+    for path in paths:
+        try:
+            restic(cfg, 'copy', '--from-repo', local['repo'], '--from-password-file', str(SECRETS / 'retained.pass'),
+                   '--host', 'storage-01', '--tag', 'retained', '--path', path, 'latest')
+        except RuntimeError as error:
+            problems.append(f'retained copy of {path} failed: {error}')
+    return problems
 
 
 def maint(cfg):
@@ -334,9 +384,40 @@ def maint(cfg):
         restic(cfg, 'forget', *group, '--tag', tag, '--keep-daily', '14', '--keep-weekly', '8', '--keep-monthly', '12')
     # Two: an upload that hits restic exit 3 still writes a vzdump snapshot, without the dump; keep the one before it.
     restic(cfg, 'forget', *group, '--tag', 'vzdump', '--keep-last', '2')
+    if cfg.get('retained', {}).get('enabled') and cfg['retained'].get('copy'):
+        restic(cfg, 'forget', '--host', 'storage-01', '--tag', 'retained', '--group-by', 'host,paths',
+               '--keep-daily', '14', '--keep-weekly', '8', '--keep-monthly', '12')
     restic(cfg, 'prune')
     restic(cfg, 'check', '--read-data-subset', '5%')
+    if cfg.get('retained', {}).get('enabled'):
+        # Only storage-01's snapshots are pruned, and only here: rest-server is append-only for the VM.
+        lock = ['--retry-lock', '30m']
+        restic(cfg, 'unlock', repo='local')  # a killed storage-01 restic leaves locks; plain unlock keeps live ones
+        restic(cfg, 'forget', *lock, '--host', 'storage-01', '--group-by', 'host,paths', '--keep-within', '14d',
+               repo='local')
+        restic(cfg, 'prune', *lock, repo='local')
+        restic(cfg, 'check', *lock, '--read-data-subset', '5%', repo='local')
     return []
+
+
+def parse_time(text):
+    # restic prints nanoseconds; fromisoformat takes at most six fractional digits on older Pythons.
+    return datetime.fromisoformat(re.sub(r'(\.\d{6})\d+', r'\1', text)).timestamp()
+
+
+def retained_freshness(inventory, snapshots, now, max_age_h=8):
+    """One problem per inventory id without a storage-01 snapshot of its path newer than max_age_h."""
+    problems = []
+    for entry in inventory:
+        path = f'/srv/bk/{"retained" if entry["class"] == "retained" else "regen"}/{entry["id"]}'
+        newest = max((parse_time(s['time']) for s in snapshots
+                      if s.get('hostname') == 'storage-01' and path in s['paths']), default=None)
+        if newest is None:
+            problems.append(f'retained backup: no storage-01 snapshot of {path}')
+        elif now - newest > max_age_h * 3600:
+            problems.append(f'retained backup: newest snapshot of {path} is {(now - newest) / 3600:.0f} h old '
+                            f'(limit {max_age_h} h)')
+    return problems
 
 
 def health(cfg):
@@ -359,6 +440,18 @@ def health(cfg):
                 problems.append(str(error))
     except RuntimeError as error:
         problems.append(str(error))
+    if cfg.get('retained', {}).get('enabled'):
+        chown_local(cfg)  # self-heals ownership after a crash mid-run
+        try:
+            local = cfg['retained']
+            inventory = json.loads(sh(['git', '--git-dir', local['inventory_git'], 'show',
+                                       f'main:{local["inventory_path"]}']))
+            # --no-lock: read-only, and a root-owned lock would sit in the rest-server's repository.
+            snapshots = json.loads(restic(cfg, 'snapshots', '--json', '--host', 'storage-01', '--no-lock',
+                                          repo='local'))
+            problems += retained_freshness(inventory, snapshots, time.time())
+        except (RuntimeError, ValueError, KeyError) as error:
+            problems.append(f'retained backup check failed: {error}')
     return problems
 
 
@@ -377,6 +470,7 @@ def main(argv):
         return 2
     mode = argv[0]
     LOG.clear()
+    CHOWN_PROBLEMS.clear()
     url = read_env(SECRETS / 'healthchecks.env').get(CHECKS[mode], '').strip()
     ping(url, '/start')
     try:
@@ -386,6 +480,7 @@ def main(argv):
             problems = globals()[mode](json.loads((CONF / 'sources.json').read_text()))
     except Exception as error:  # report every failure to healthchecks.io instead of dying silently
         problems = [f'{type(error).__name__}: {error}']
+    problems += CHOWN_PROBLEMS
     for problem in problems:
         log('PROBLEM: ' + problem)
     ping(url, '/fail' if problems else '', '\n'.join(LOG[-50:]))

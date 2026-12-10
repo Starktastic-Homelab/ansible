@@ -1281,6 +1281,116 @@ class LabExampleTests(unittest.TestCase):
         self.assertEqual(set(lab_vars['storage_vm_timings']), set(load(ROLE / 'defaults/main.yml')['storage_vm_timings']))
 
 
+class BackupRoleTests(unittest.TestCase):
+    """storage-backup (design 4.2, 4.5): units and the pve secret copy exist only when storage_vm_backup_enabled."""
+
+    def test_defaults(self):
+        d = load(ROLE / 'defaults/main.yml')
+        self.assertIs(d['storage_vm_backup_enabled'], False)
+        self.assertEqual(d['storage_vm_backup_repository_host'], '10.9.9.20:8000')
+        self.assertEqual(d['storage_vm_backup_memory_max'], '768M')
+        self.assertEqual(d['storage_vm_backup_pve_host'], "{{ groups['proxmox_hosts'][0] }}")
+
+    def test_timer(self):
+        out = render('storage-backup.timer.j2')
+        self.assertIn('\nOnCalendar=*-*-* 03,09,15,21:26:00 Asia/Jerusalem\n', out)
+        self.assertIn('\nPersistent=false\n', out)
+
+    def test_service(self):
+        out = render('storage-backup.service.j2', storage_vm_backup_memory_max='1G')
+        for line in ('Type=oneshot', 'ExecStart=/usr/local/sbin/storage-backup run', 'Nice=19',
+                     'IOSchedulingClass=idle', 'MemoryMax=1G', 'TimeoutStartSec=5h', 'TimeoutStopSec=5min', 'PrivateTmp=yes',
+                     'OOMPolicy=continue', 'KillMode=process'):
+            self.assertIn(f'\n{line}\n', out)
+
+    def test_units_and_restic_only_when_enabled(self):
+        tasks = role_tasks()
+        gated = [t for t in tasks if 'storage-backup.' in str(t.get('loop')) or module(t, 'apt')
+                 or 'restic' in str(module(t, 'stat') or '')
+                 or 'storage-backup.timer' in str(module(t, 'systemd') or '')]
+        self.assertEqual([t['name'] for t in gated], ['Find restic', 'Install restic', 'Install the storage-backup units',
+                                                       'Enable the storage-backup timer'])
+        for t in gated:
+            self.assertEqual(t['when'], 'storage_vm_backup_enabled', t['name'])
+        self.assertEqual(by_name(tasks, 'Install the storage-backup units')['loop'],
+                         ['storage-backup.service', 'storage-backup.timer'])
+        apt = module(by_name(tasks, 'Install restic'), 'apt')
+        self.assertEqual(apt['name'], 'restic')
+        # Refresh the cache only for the first install: a host with restic never needs the network.
+        self.assertNotIn('cache_valid_time', apt)
+        find = by_name(tasks, 'Find restic')
+        self.assertEqual(module(find, 'stat')['path'], '/usr/bin/restic')
+        self.assertEqual((find['register'], find['when']), ('storage_vm_restic', 'storage_vm_backup_enabled'))
+        for exists, refresh in ((True, False), (False, True)):
+            got = Templar(variables={'storage_vm_restic': {'stat': {'exists': exists}}}).template(
+                trust_as_template(apt['update_cache']))
+            self.assertIs(got, refresh)
+        enable = module(by_name(tasks, 'Enable the storage-backup timer'), 'systemd')
+        self.assertEqual(enable, {'name': 'storage-backup.timer', 'enabled': True, 'state': 'started',
+                                  'daemon_reload': True})
+        # The service is never started or restarted by the role, and no handler names it.
+        self.assertNotIn('storage-backup', str(load(ROLE / 'handlers/main.yml')))
+        wrapper = by_name(tasks, 'Install the storage-backup wrapper')
+        self.assertNotIn('when', wrapper)
+        self.assertNotIn('notify', wrapper)
+        self.assertEqual(module(wrapper, 'copy')['dest'], '/usr/local/sbin/storage-backup')
+        self.assertIn({'path': '/etc/storage-backup', 'mode': '0700'},
+                      by_name(tasks, 'Create the storage directories')['loop'])
+
+    def test_wrapper_imports_backup(self):
+        self.assertIn('from homelab_storage.backup import main', (ROLE / 'files/storage-backup').read_text())
+
+    def test_secret_copy_included_only_when_enabled(self):
+        # An include, not a when on each task: delegate_to is templated before when, and storage.yml runs without
+        # inventory/hosts.yml (no proxmox_hosts) while the flag is off.
+        tasks = plays('storage.yml')[4]['tasks']
+        inc = by_name(tasks, 'Copy the storage-backup secrets from pve')
+        self.assertEqual(inc['ansible.builtin.include_role'], {'name': 'storage_vm', 'tasks_from': 'backup-secrets.yml'})
+        self.assertEqual(inc['when'], 'storage_vm_backup_enabled')
+        names = [t['name'] for t in tasks]
+        self.assertLess(names.index(inc['name']), names.index('Reconcile volumes and targets'))
+
+    def test_secret_copy(self):
+        tasks = role_tasks('backup-secrets')
+        read = by_name(tasks, 'Read the storage-backup secrets on pve')
+        self.assertEqual(module(read, 'slurp'), {'src': '/etc/homelab-backup/{{ item }}'})
+        self.assertEqual(read['loop'], ['retained-rest.pass', 'retained.pass', 'retained-rest.crt'])
+        self.assertEqual((read['delegate_to'], read['become'], read['no_log']),
+                         ('{{ storage_vm_backup_pve_host }}', False, True))
+        # A missing file or an unreachable pve warns; it never stops the reconcile (any_errors_fatal).
+        self.assertIs(read['ignore_errors'], True)
+        self.assertIs(read['ignore_unreachable'], True)
+        write = by_name(tasks, 'Write the storage-backup secrets')
+        self.assertIs(write['no_log'], True)
+        copy = module(write, 'copy')
+        self.assertEqual((copy['dest'], copy['owner'], copy['mode']), ('/etc/storage-backup/{{ item.dest }}', 'root', '0600'))
+        warn = by_name(tasks, 'Warn that the storage-backup secrets are missing')
+        ready = by_name(tasks, 'Check that the storage-backup secrets were read')
+        self.assertEqual((write['when'], warn['when']), ('storage_vm_backup_ready', 'not storage_vm_backup_ready'))
+        expr = module(ready, 'set_fact')['storage_vm_backup_ready']
+        # Static: with no proxmox_hosts group (storage.yml's CI inventory) a templated host name would fail the play.
+        self.assertNotIn('{{', module(warn, 'debug')['msg'])
+
+        def b64(text):
+            return base64.b64encode(text.encode()).decode()
+        files = {'retained-rest.pass': 'p/w@:x %\n', 'retained.pass': 'repo-pw\n', 'retained-rest.crt': 'CERT\n'}
+        good = {'results': [{'item': k, 'content': b64(v)} for k, v in files.items()]}
+        templar = Templar(variables=defaults(storage_vm_backup_secrets=good))
+        self.assertTrue(templar.template(trust_as_template(expr)))
+        for bad in ({'results': good['results'][:2] + [{'item': 'retained-rest.crt', 'failed': True}]},
+                    {'failed': True, 'msg': 'groups has no proxmox_hosts'},
+                    {'results': [{'item': k, 'unreachable': True} for k in files]}):
+            self.assertFalse(Templar(variables=defaults(storage_vm_backup_secrets=bad)).template(trust_as_template(expr)))
+        variables = defaults(storage_vm_backup_secrets=good)
+        variables.update(write['vars'])
+        got = {}
+        for item in write['loop']:
+            t = Templar(variables={**variables, 'item': item})
+            got[item['dest']] = t.template(trust_as_template(copy['content']))
+        self.assertEqual(got, {
+            'repository': 'rest:https://storage-01:p%2Fw%40%3Ax%20%25@10.9.9.20:8000/storage-01/retained/',
+            'restic.pass': 'repo-pw\n', 'rest.crt': 'CERT\n'})
+
 
 if __name__ == '__main__':
     unittest.main()

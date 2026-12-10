@@ -99,8 +99,8 @@ proxmox_backup_retained_secrets:
 proxmox_backup_rest_version: "0.15.0"
 proxmox_backup_rest_sha256: "822e3d7211077305ec358a8c6548ef46307ae53f71bc6a4a6da72ac53e35e007" # linux_amd64 tarball
 proxmox_backup_rest_url: >-
-  https://github.com/restic/rest-server/releases/download/v{{ proxmox_backup_rest_version
-  }}/rest-server_{{ proxmox_backup_rest_version }}_linux_amd64.tar.gz
+  https://github.com/restic/rest-server/releases/download/v{{ proxmox_backup_rest_version }}/rest-server_{{
+  proxmox_backup_rest_version }}_linux_amd64.tar.gz
 
 # Weekly vzdump of TrueNAS (VM 100) and VM 300 to usbbk-vz. Options are pvesh flags; only these are managed.
 proxmox_backup_vzdump_job:

@@ -52,8 +52,8 @@
       - item.stat.uid | default(-1) == 0
       - item.stat.mode | default('') == '0600'
     fail_msg: >-
-      /etc/homelab-backup/{{ item.item }} must be a root-owned regular file with mode 0600. Place it by hand
-      (see the backup runbook); never regenerate a lost secret.
+      /etc/homelab-backup/{{ item.item }} must be a root-owned regular file with mode 0600. Place it by hand (see the
+      backup runbook); never regenerate a lost secret.
   loop: "{{ proxmox_backup_retained_secret_stats.results }}"
   loop_control:
     label: "{{ item.item }}"

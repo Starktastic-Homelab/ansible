@@ -398,6 +398,73 @@ class RetainedTests(unittest.TestCase):
         self.assertFalse(runs('Install the rest-server release binary'))
         self.assertTrue(runs('Install the rest-server release binary', proxmox_backup_retained_enabled=True))
 
+    def run_copy(self, command, retained, snapshots=(), copy_rc=0):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, retained=retained)
+            host.local_snapshots = list(snapshots)
+            host.install(m, tmp)
+            orig = host.run
+
+            def run(argv, env=None):
+                if argv[0] == 'restic' and 'copy' in argv and copy_rc:
+                    host.calls.append(list(argv))
+                    return subprocess.CompletedProcess(argv, copy_rc, '', 'boom')
+                return orig(argv, env)
+            m.run = run
+            code = m.main([command])
+        return host, m, code
+
+    def test_backup_copies_newest_per_volume(self):
+        snaps = [snap('/srv/bk/retained/a', 30), snap('/srv/bk/retained/a', 6), snap('/srv/bk/retained/b', 5)]
+        host, m, code = self.run_copy('backup', dict(RETAINED, copy=True), snaps)
+        self.assertEqual(code, 0, m.LOG)
+        listing = next(c for c in host.calls if c[0] == 'restic' and 'snapshots' in c)
+        self.assertIn('--no-lock', listing)
+        self.assertEqual(listing[listing.index('--tag') + 1], 'retained')
+        copies = [c for c in host.calls if c[0] == 'restic' and 'copy' in c]
+        self.assertEqual([c[c.index('--path') + 1] for c in copies], ['/srv/bk/retained/a', '/srv/bk/retained/b'])
+        for c in copies:
+            self.assertEqual(c[c.index('copy') + 1:c.index('--path')],
+                             ['--from-repo', RETAINED['repo'], '--from-password-file', f'{m.SECRETS}/retained.pass',
+                              '--host', 'storage-01', '--tag', 'retained'])
+            self.assertEqual(c[-1], 'latest')
+        last_upload = max(i for i, c in enumerate(host.calls) if c[:1] == ['restic'] and 'backup' in c)
+        self.assertLess(last_upload, next(i for i, c in enumerate(host.calls) if 'copy' in c))
+        last_copy = max(i for i, c in enumerate(host.calls) if 'copy' in c)
+        self.assertEqual(host.calls[last_copy + 1], ['chown', '-R', 'restic-rest:', RETAINED['repo']])
+
+    def test_copy_error_is_a_problem_and_later_paths_still_copy(self):
+        snaps = [snap('/srv/bk/retained/a', 1), snap('/srv/bk/retained/b', 1)]
+        host, m, code = self.run_copy('backup', dict(RETAINED, copy=True), snaps, copy_rc=1)
+        self.assertEqual(code, 1)
+        self.assertEqual(len([c for c in host.calls if 'copy' in c]), 2)
+        self.assertEqual(len([l for l in m.LOG if l.startswith('PROBLEM: retained copy of /srv/bk/retained/')]), 2)
+
+    def test_maint_offsite_forget_storage01(self):
+        host, m, code = self.run_copy('maint', dict(RETAINED, copy=True))
+        self.assertEqual(code, 0, m.LOG)
+        restics = [c for c, e in zip(host.calls, host.envs)
+                   if c[0] == 'restic' and e['RESTIC_REPOSITORY'] == 'sftp:storagebox:repo']
+        forget = next(c for c in restics if 'forget' in c and 'storage-01' in c)
+        self.assertEqual(forget[forget.index('forget') + 1:],
+                         ['--host', 'storage-01', '--tag', 'retained', '--group-by', 'host,paths',
+                          '--keep-daily', '14', '--keep-weekly', '8', '--keep-monthly', '12'])
+        self.assertLess(restics.index(forget), next(i for i, c in enumerate(restics) if 'prune' in c))
+
+    def test_no_copy_when_disabled(self):
+        for retained in ({'enabled': False}, RETAINED, dict(RETAINED, enabled=False, copy=True)):
+            for command in ('backup', 'maint'):
+                host, m, code = self.run_copy(command, retained)
+                self.assertEqual(code, 0, m.LOG)
+                self.assertFalse([c for c in host.calls if 'copy' in c or ('retained' in c and 'forget' in c
+                                  and 'sftp' in str(c))], (retained, command))
+
+    def test_rest_server_unit_deploys_only_when_enabled(self):
+        self.assertFalse(runs('Deploy the rest-server unit'))
+        self.assertTrue(runs('Deploy the rest-server unit', proxmox_backup_retained_enabled=True))
+
     def test_rest_server_unit(self):
         unit = render('restic-rest-server.service.j2')
         for needle in ('--append-only', '--private-repos', '--tls', '--path /usbbk/rest', '--listen 10.9.9.20:8000',

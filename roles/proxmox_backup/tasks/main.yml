@@ -397,6 +397,7 @@
     group: root
     mode: "0644"
   notify: [Reload systemd, Restart rest-server]
+  when: proxmox_backup_retained_enabled
 
 # The user, repository root and binary above exist now, so the first start finds everything.
 - name: Apply rest-server unit changes

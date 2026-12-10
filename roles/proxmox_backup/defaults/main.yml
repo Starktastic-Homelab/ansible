@@ -81,7 +81,7 @@ proxmox_backup_secrets: [restic.pass, id_storagebox, healthchecks.env, apps.key,
 # Local retained repository for the storage VM (ADR 0017): restic over HTTPS into rest-server (append-only) on the
 # backup pool. Off until the secrets are in place; then it needs the rest user, the listener and the freshness check.
 proxmox_backup_retained_enabled: false
-# The nightly off-site `restic copy` of the repository (not implemented yet).
+# Nightly off-site `restic copy` of the newest `retained` snapshot per path, and its off-site retention. Needs enabled.
 proxmox_backup_retained_copy: false
 proxmox_backup_rest_listen: "10.9.9.20:8000"
 proxmox_backup_rest_allow: [10.9.9.40/32]

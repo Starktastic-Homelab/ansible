@@ -124,7 +124,11 @@ def restic(cfg, *args, repo='offsite'):
                 run(['chown', '-R', f'{local["rest_user"]}:', local['repo']])
     sftp = f'sftp.command=ssh -F {CONF}/ssh_config storagebox -s sftp'
     env.update(RESTIC_REPOSITORY=cfg['repository'], RESTIC_PASSWORD_FILE=str(SECRETS / 'restic.pass'))
-    return sh(['restic', '-o', sftp, *args], env)
+    try:
+        return sh(['restic', '-o', sftp, *args], env)
+    finally:
+        if '--from-repo' in args:  # copy reads the local repository as root and leaves its locks there
+            run(['chown', '-R', f'{cfg["retained"]["rest_user"]}:', cfg['retained']['repo']])
 
 
 def clear_stale_locks(cfg):
@@ -334,9 +338,32 @@ def backup(cfg):
         problems += share_problems + dump_problems(entries, int(time.time()), cfg['dump_rules'])
         if shares:
             problems += upload(cfg, shares, 'nfs')
+        if cfg['retained']['enabled'] and cfg['retained']['copy']:
+            problems += copy_retained(cfg)
         return problems
     finally:
         unmount_all()
+
+
+def copy_retained(cfg):
+    """Copy the newest local snapshot of each retained path off-site. Per path, so snapshots that Sunday's off-site
+    forget dropped are never sent again; regen snapshots are never copied."""
+    local = cfg['retained']
+    try:
+        # --no-lock: read-only, and a root-owned lock would sit in the rest-server's repository.
+        snapshots = json.loads(restic(cfg, 'snapshots', '--json', '--host', 'storage-01', '--tag', 'retained',
+                                      '--no-lock', repo='local'))
+        paths = sorted({path for s in snapshots for path in s['paths']})
+    except (RuntimeError, ValueError, KeyError) as error:
+        return [f'retained copy: listing the local repository failed: {error}']
+    problems = []
+    for path in paths:
+        try:
+            restic(cfg, 'copy', '--from-repo', local['repo'], '--from-password-file', str(SECRETS / 'retained.pass'),
+                   '--host', 'storage-01', '--tag', 'retained', '--path', path, 'latest')
+        except RuntimeError as error:
+            problems.append(f'retained copy of {path} failed: {error}')
+    return problems
 
 
 def maint(cfg):
@@ -349,6 +376,9 @@ def maint(cfg):
         restic(cfg, 'forget', *group, '--tag', tag, '--keep-daily', '14', '--keep-weekly', '8', '--keep-monthly', '12')
     # Two: an upload that hits restic exit 3 still writes a vzdump snapshot, without the dump; keep the one before it.
     restic(cfg, 'forget', *group, '--tag', 'vzdump', '--keep-last', '2')
+    if cfg['retained']['enabled'] and cfg['retained']['copy']:
+        restic(cfg, 'forget', '--host', 'storage-01', '--tag', 'retained', '--group-by', 'host,paths',
+               '--keep-daily', '14', '--keep-weekly', '8', '--keep-monthly', '12')
     restic(cfg, 'prune')
     restic(cfg, 'check', '--read-data-subset', '5%')
     if cfg['retained']['enabled']:

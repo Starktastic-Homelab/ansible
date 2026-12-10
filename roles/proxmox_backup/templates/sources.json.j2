@@ -10,4 +10,12 @@
   'git_dir': '/' ~ proxmox_backup_pool ~ '/git',
   'git_repos': proxmox_backup_git_repos,
   'tfstate_s3': proxmox_backup_tfstate_s3,
+  'retained': {
+    'enabled': proxmox_backup_retained_enabled,
+    'copy': proxmox_backup_retained_copy,
+    'repo': proxmox_backup_retained_repo,
+    'rest_user': proxmox_backup_rest_user,
+    'inventory_git': proxmox_backup_retained_inventory_git,
+    'inventory_path': proxmox_backup_retained_inventory_path,
+  },
 } | to_nice_json }}

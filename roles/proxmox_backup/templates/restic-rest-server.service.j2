@@ -1,0 +1,26 @@
+# Managed by ansible (proxmox_backup). Append-only: the storage VM can add snapshots but never delete or rewrite them;
+# forget and prune run on this host (homelab-backup maint) straight on the repository.
+[Unit]
+Description=restic rest-server for the retained backup repository
+After=network-online.target usbbk-import.service
+Wants=network-online.target
+RequiresMountsFor=/usbbk
+
+[Service]
+User={{ proxmox_backup_rest_user }}
+ExecStart=/usr/local/bin/rest-server --path {{ proxmox_backup_rest_root }} --listen {{ proxmox_backup_rest_listen }} --append-only --private-repos --tls --tls-cert %d/crt --tls-key %d/key --htpasswd-file %d/htpasswd
+# The secrets are root-only and /usbbk is 0700: systemd reads them and binds only the rest directory in.
+LoadCredential=crt:/etc/homelab-backup/retained-rest.crt
+LoadCredential=key:/etc/homelab-backup/retained-rest.key
+LoadCredential=htpasswd:/etc/homelab-backup/retained-rest.htpasswd
+TemporaryFileSystem=/usbbk:ro,mode=0755
+BindPaths={{ proxmox_backup_rest_root }}
+IPAddressDeny=any
+IPAddressAllow={{ proxmox_backup_rest_allow | join(' ') }}
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

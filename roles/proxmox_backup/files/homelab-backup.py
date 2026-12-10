@@ -11,9 +11,11 @@ import json
 import os
 import subprocess
 import sys
+import re
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -41,13 +43,13 @@ def log(message):
     print(message, flush=True)
 
 
-def run(argv, text=True):
+def run(argv, text=True, env=None):
     log('$ ' + ' '.join(argv))
-    return subprocess.run(argv, capture_output=True, text=text)
+    return subprocess.run(argv, capture_output=True, text=text, env={**os.environ, **env} if env else None)
 
 
-def sh(argv):
-    result = run(argv)
+def sh(argv, env=None):
+    result = run(argv, env=env)
     if result.returncode:
         error = RuntimeError(f'{" ".join(argv[:2])} exited {result.returncode}: {result.stderr.strip()[-500:]}')
         error.returncode = result.returncode  # upload() tells restic's incomplete snapshot (3) from a failure
@@ -105,11 +107,24 @@ def stale_mounts(proc_mounts, root='/srv/backup-src'):
     return sorted((p for p in points if p.startswith(root.rstrip('/') + '/')), reverse=True)
 
 
-def restic(cfg, *args):
+# Local-repo subcommands that write. restic runs as root and writes 0600/0700 files, which would lock out
+# rest-server (its own user) from the new packs and locks.
+LOCAL_WRITES = ('forget', 'prune', 'check', 'unlock', 'copy')
+
+
+def restic(cfg, *args, repo='offsite'):
+    env = {'RESTIC_CACHE_DIR': f'/{cfg["pool"]}/cache'}  # env per call: the two repositories never mix
+    if repo == 'local':
+        local = cfg['retained']
+        env.update(RESTIC_REPOSITORY=local['repo'], RESTIC_PASSWORD_FILE=str(SECRETS / 'retained.pass'))
+        try:
+            return sh(['restic', *args], env)
+        finally:
+            if args[0] in LOCAL_WRITES:
+                run(['chown', '-R', f'{local["rest_user"]}:', local['repo']])
     sftp = f'sftp.command=ssh -F {CONF}/ssh_config storagebox -s sftp'
-    os.environ.update(RESTIC_REPOSITORY=cfg['repository'], RESTIC_PASSWORD_FILE=str(SECRETS / 'restic.pass'),
-                      RESTIC_CACHE_DIR=f'/{cfg["pool"]}/cache')
-    return sh(['restic', '-o', sftp, *args])
+    env.update(RESTIC_REPOSITORY=cfg['repository'], RESTIC_PASSWORD_FILE=str(SECRETS / 'restic.pass'))
+    return sh(['restic', '-o', sftp, *args], env)
 
 
 def clear_stale_locks(cfg):
@@ -336,7 +351,34 @@ def maint(cfg):
     restic(cfg, 'forget', *group, '--tag', 'vzdump', '--keep-last', '2')
     restic(cfg, 'prune')
     restic(cfg, 'check', '--read-data-subset', '5%')
+    if cfg['retained']['enabled']:
+        # Only storage-01's snapshots are pruned, and only here: rest-server is append-only for the VM.
+        lock = ['--retry-lock', '30m']
+        restic(cfg, 'forget', *lock, '--host', 'storage-01', '--group-by', 'host,paths', '--keep-within', '14d',
+               repo='local')
+        restic(cfg, 'prune', *lock, repo='local')
+        restic(cfg, 'check', *lock, '--read-data-subset', '5%', repo='local')
     return []
+
+
+def parse_time(text):
+    # restic prints nanoseconds; fromisoformat takes at most six fractional digits on older Pythons.
+    return datetime.fromisoformat(re.sub(r'(\.\d{6})\d+', r'\1', text)).timestamp()
+
+
+def retained_freshness(inventory, snapshots, now, max_age_h=8):
+    """One problem per inventory id without a storage-01 snapshot of its path newer than max_age_h."""
+    problems = []
+    for entry in inventory:
+        path = f'/srv/bk/{"retained" if entry["class"] == "retained" else "regen"}/{entry["id"]}'
+        newest = max((parse_time(s['time']) for s in snapshots
+                      if s.get('hostname') == 'storage-01' and path in s['paths']), default=None)
+        if newest is None:
+            problems.append(f'retained backup: no storage-01 snapshot of {path}')
+        elif now - newest > max_age_h * 3600:
+            problems.append(f'retained backup: newest snapshot of {path} is {(now - newest) / 3600:.0f} h old '
+                            f'(limit {max_age_h} h)')
+    return problems
 
 
 def health(cfg):
@@ -359,6 +401,17 @@ def health(cfg):
                 problems.append(str(error))
     except RuntimeError as error:
         problems.append(str(error))
+    if cfg['retained']['enabled']:
+        try:
+            local = cfg['retained']
+            inventory = json.loads(sh(['git', '--git-dir', local['inventory_git'], 'show',
+                                       f'main:{local["inventory_path"]}']))
+            # --no-lock: read-only, and a root-owned lock would sit in the rest-server's repository.
+            snapshots = json.loads(restic(cfg, 'snapshots', '--json', '--host', 'storage-01', '--no-lock',
+                                          repo='local'))
+            problems += retained_freshness(inventory, snapshots, time.time())
+        except (RuntimeError, ValueError, KeyError) as error:
+            problems.append(f'retained backup check failed: {error}')
     return problems
 
 

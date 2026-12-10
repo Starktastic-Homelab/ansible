@@ -34,6 +34,31 @@
     label: "{{ item.item }}"
   when: proxmox_backup_enabled
 
+- name: Inspect retained backup secrets
+  ansible.builtin.stat:
+    path: "/etc/homelab-backup/{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ proxmox_backup_retained_secrets }}"
+  register: proxmox_backup_retained_secret_stats
+  when: proxmox_backup_retained_enabled
+
+- name: Refuse missing or loose retained backup secrets
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg | default(false)
+      - not item.stat.islnk | default(false)
+      - item.stat.uid | default(-1) == 0
+      - item.stat.mode | default('') == '0600'
+    fail_msg: >-
+      /etc/homelab-backup/{{ item.item }} must be a root-owned regular file with mode 0600. Place it by hand
+      (see the backup runbook); never regenerate a lost secret.
+  loop: "{{ proxmox_backup_retained_secret_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: proxmox_backup_retained_enabled
+
 # Read-only: ansible never writes TrueNAS. no_log in case a query ever returns key material; the queries select
 # only the compared fields, because replication rows embed the SSH credential's private key.
 - name: Read the TrueNAS backup settings through the VM 100 guest agent
@@ -194,6 +219,15 @@
   when: proxmox_backup_usb_disk_id | length > 0
   notify: Reload systemd
 
+- name: Deploy the rest-server unit
+  ansible.builtin.template:
+    src: restic-rest-server.service.j2
+    dest: /etc/systemd/system/restic-rest-server.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: [Reload systemd, Restart rest-server]
+
 - name: Apply unit changes before enabling
   ansible.builtin.meta: flush_handlers
 
@@ -301,6 +335,66 @@
       {{ proxmox_backup_vzdump_jobs.stdout | from_json | proxmox_backup_vzdump_argv(proxmox_backup_vzdump_job) }}
   when: proxmox_backup_vzdump_change | length > 0
   changed_when: true
+
+- name: Create the rest-server user
+  ansible.builtin.user:
+    name: "{{ proxmox_backup_rest_user }}"
+    system: true
+    home: /nonexistent
+    create_home: false
+    shell: /usr/sbin/nologin
+  when: proxmox_backup_retained_enabled
+
+- name: Create the retained repository root
+  ansible.builtin.file:
+    path: "{{ proxmox_backup_rest_root }}"
+    state: directory
+    owner: "{{ proxmox_backup_rest_user }}"
+    group: "{{ proxmox_backup_rest_user }}"
+    mode: "0700"
+  when: proxmox_backup_retained_enabled
+
+- name: Fetch the rest-server release
+  ansible.builtin.get_url:
+    url: "{{ proxmox_backup_rest_url }}"
+    dest: "/var/cache/rest-server-{{ proxmox_backup_rest_version }}.tar.gz"
+    checksum: "sha256:{{ proxmox_backup_rest_sha256 }}"
+    mode: "0644"
+  when: proxmox_backup_retained_enabled
+
+- name: Create the rest-server release directory
+  ansible.builtin.file:
+    path: "/opt/rest-server-{{ proxmox_backup_rest_version }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: proxmox_backup_retained_enabled
+
+- name: Install the rest-server release binary
+  ansible.builtin.unarchive:
+    src: "/var/cache/rest-server-{{ proxmox_backup_rest_version }}.tar.gz"
+    dest: "/opt/rest-server-{{ proxmox_backup_rest_version }}"
+    remote_src: true
+    extra_opts: [--strip-components=1, --wildcards, "*/rest-server"]
+    creates: "/opt/rest-server-{{ proxmox_backup_rest_version }}/rest-server"
+  when: proxmox_backup_retained_enabled
+
+- name: Point rest-server at the pinned release
+  ansible.builtin.file:
+    src: "/opt/rest-server-{{ proxmox_backup_rest_version }}/rest-server"
+    dest: /usr/local/bin/rest-server
+    state: link
+  notify: Restart rest-server
+  when: proxmox_backup_retained_enabled
+
+# Disabling is manual (systemctl disable --now): the unit stays deployed but nothing starts it by default.
+- name: Enable the rest-server
+  ansible.builtin.systemd:
+    name: restic-rest-server.service
+    enabled: true
+    state: started
+  when: proxmox_backup_retained_enabled
 
 - name: Enable or disable the backup timers
   ansible.builtin.systemd:

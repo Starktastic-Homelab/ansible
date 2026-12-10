@@ -2,3 +2,9 @@
 - name: Reload systemd
   ansible.builtin.systemd:
     daemon_reload: true
+
+- name: Restart rest-server
+  ansible.builtin.systemd:
+    name: restic-rest-server.service
+    state: restarted
+  when: proxmox_backup_retained_enabled

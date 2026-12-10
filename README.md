@@ -97,7 +97,8 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 |---|---|
 | `k3s.yml` | The cluster playbook: eight plays, from waiting for SSH to the Argo CD root app |
 | `i915-sriov.yml`, `i915-acceptance.yml` | Host GPU driver install, and the capture and acceptance checks around it |
-| `proxmox-backup.yml`, `proxmox-guest-startup.yml`, `proxmox-workflow-dispatch.yml`, `proxmox-zfs-trim.yml`, `ser2net.yml` | Host playbooks, each deployed by its own workflow |
+| `proxmox-backup.yml`, `proxmox-guest-startup.yml`, `proxmox-workflow-dispatch.yml`, `proxmox-zfs-trim.yml`, `proxmox-storage-bridge.yml`, `ser2net.yml` | Host playbooks, each deployed by its own workflow |
+| `storage.yml`, `storage-preflight.yml`, `storage-dry-run.yml`, `storage-expiry.yml`, `storage-host-metrics.yml` | Storage VM playbooks run by the storage workflows: reconcile, the check and dry run before the lock, the daily expiry and the host gauges; each imports the shared `storage-play-*.yml` plays |
 | `deploy-preflight.yml`, `maintenance-runner.yml` | Manual playbooks: the read-only API and sealing preflight, and the runner setup |
 | `roles/` | The roles listed below |
 | `inventory/` | `proxmox.yml`, the dynamic inventory from Proxmox tags, and `hosts.yml`, the Proxmox host |
@@ -118,7 +119,9 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `proxmox_guest_startup` | Proxmox host | Starts TrueNAS first and waits for it, reboots the host after a kernel oops, caps the ZFS ARC, pins the runner's memory, installs CPU microcode |
 | `proxmox_workflow_dispatch` | Proxmox host | Timers that dispatch workflows on a schedule GitHub cannot drop (the storage backstop) |
 | `proxmox_zfs_trim` | Proxmox host | Weekly full trim of opted-in ZFS pools (Debian's script; rpool opted in, NVMe pools by default) |
+| `proxmox_storage_bridge` | Proxmox host | An uplink-less, address-less bridge for the storage network, written only to `/etc/network/interfaces.d/` |
 | `ser2net` | Proxmox host | Exposes the Zigbee USB dongle on TCP port 3333 |
+| `storage_vm` | the storage VM | Installs the storage programs, the worker fencer and the firewall, reconciles its LVM volumes and iSCSI LUNs against apps' retained-volume inventory (ADR 0017), grows attached filesystems, expires removed volumes after quarantine and writes the host gauges |
 | `maintenance_runner` | the runner VM, by hand | Creates the maintenance directory and the marker that identifies this runner, reboots VM300 10 s after a kernel oops, and installs the daily Docker and workspace cleanup timer |
 
 ## Workflows
@@ -135,6 +138,9 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `proxmox-workflow-dispatch.yml` | push that changes the dispatch role or its vars, manual | Installs the dispatch timers |
 | `proxmox-zfs-trim.yml` | push that changes the trim role or its vars, manual | Installs the weekly trim timer |
 | `ser2net.yml` | push that changes the ser2net role, manual | Deploys the Zigbee serial bridge |
+| `storage-bridge.yml` | push that changes the bridge role or playbook, manual | Adds the storage bridge on the Proxmox host |
+| `storage.yml` | `storage-changed` dispatch from apps, push that changes the storage role or playbooks, hourly, manual or the pve backstop | Reconciles the storage VM against apps' retained-volume inventory under the maintenance lock, then grows attached filesystems |
+| `storage-expiry.yml` | daily, manual or the pve backstop | Deletes removed volumes whose 3-day quarantine has passed, under the maintenance lock |
 | `i915-acceptance.yml` | manual, or called | Proves GPU acceleration works on the running stack or after a reboot |
 | `deploy-preflight.yml` | manual | Read-only check of the deployment token's API visibility and TLS, and of sealed-secret recovery with the external Vault key |
 

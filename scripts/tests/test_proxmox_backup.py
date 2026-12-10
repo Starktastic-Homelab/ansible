@@ -290,11 +290,11 @@ class RetainedTests(unittest.TestCase):
                 host.local_snapshots = [snap('/srv/bk/retained/karakeep-data', 9), snap('/srv/bk/regen/tempo', 1)]
                 orig = host.run
 
-                def run(argv, env=None, orig=orig, host=host):
+                def run(argv, text=True, env=None, orig=orig, host=host):
                     if argv[0] == 'git':
                         host.calls.append(list(argv))
                         return subprocess.CompletedProcess(argv, 0, json.dumps(RetainedTests.INVENTORY), '')
-                    return orig(argv, env)
+                    return orig(argv, text=text, env=env)
                 host.run = run
                 host.install(m, tmp)
                 self.assertEqual(m.main(['health']), 1 if expected else 0, m.LOG)
@@ -339,11 +339,11 @@ class RetainedTests(unittest.TestCase):
                 cfg = json.loads((tmp / 'sources.json').read_text())
                 orig = host.run
 
-                def run(argv, env=None, orig=orig, failing=failing, host=host):
+                def run(argv, text=True, env=None, orig=orig, failing=failing, host=host):
                     if argv[0] == 'restic':
                         host.calls.append(list(argv))
                         return subprocess.CompletedProcess(argv, 1 if failing else 0, '', 'boom')
-                    return orig(argv, env)
+                    return orig(argv, text=text, env=env)
                 m.run = run
                 for sub in ('forget', 'prune', 'check', 'copy'):
                     host.calls.clear()
@@ -397,8 +397,8 @@ class RetainedTests(unittest.TestCase):
             host = FakeHost(tmp, retained=RETAINED)
             host.install(m, tmp)
             orig = host.run
-            m.run = lambda argv, env=None: (subprocess.CompletedProcess(argv, 1, '', 'no such user')
-                                            if argv[0] == 'chown' else orig(argv, env))
+            m.run = lambda argv, text=True, env=None: (subprocess.CompletedProcess(argv, 1, '', 'no such user')
+                                            if argv[0] == 'chown' else orig(argv, text=text, env=env))
             self.assertEqual(m.main(['maint']), 1)
         self.assertTrue([p for p in m.LOG if p.startswith('PROBLEM: chown of')], m.LOG)
 
@@ -409,8 +409,9 @@ class RetainedTests(unittest.TestCase):
             host = FakeHost(tmp, retained=RETAINED)
             host.local_snapshots = [snap('/srv/bk/retained/karakeep-data', 1), snap('/srv/bk/regen/tempo', 1)]
             host.install(m, tmp)
-            m.run = lambda argv, env=None: (subprocess.CompletedProcess(argv, 0, json.dumps(RetainedTests.INVENTORY), '')
-                                            if argv[0] == 'git' else host.run(argv, env))
+            inventory = json.dumps(RetainedTests.INVENTORY)
+            m.run = lambda argv, text=True, env=None: (subprocess.CompletedProcess(argv, 0, inventory, '')
+                                                       if argv[0] == 'git' else host.run(argv, text=text, env=env))
             self.assertEqual(m.main(['health']), 0, m.LOG)
         self.assertIn(['chown', '-R', 'restic-rest:', RETAINED['repo']], host.calls)
 
@@ -458,11 +459,11 @@ class RetainedTests(unittest.TestCase):
             host.install(m, tmp)
             orig = host.run
 
-            def run(argv, env=None):
+            def run(argv, text=True, env=None):
                 if argv[0] == 'restic' and 'copy' in argv and copy_rc:
                     host.calls.append(list(argv))
                     return subprocess.CompletedProcess(argv, copy_rc, '', 'boom')
-                return orig(argv, env)
+                return orig(argv, text=text, env=env)
             m.run = run
             code = m.main([command])
         return host, m, code

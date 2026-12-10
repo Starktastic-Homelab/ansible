@@ -1,6 +1,7 @@
 ---
 # Retained-volume backup (ADR 0017 D43): pve serves storage-01's local restic repository through rest-server and checks
 # its freshness hourly. The five secret files in /etc/homelab-backup/ were placed by hand on 2026-12-10. This path is in
-# no workflow's push paths: after a change, dispatch proxmox-backup.yml. The nightly off-site copy
-# (proxmox_backup_retained_copy) is enabled separately, after the local backups run cleanly.
+# no workflow's push paths: after a change, dispatch proxmox-backup.yml.
 proxmox_backup_retained_enabled: true
+# After the nightly pve backup, copy the newest local snapshot of each retained volume to the Storage Box (regen never).
+proxmox_backup_retained_copy: true

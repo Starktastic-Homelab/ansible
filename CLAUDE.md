@@ -36,8 +36,8 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
 # Python 3.14: Ansible 2.21 fails on 3.15, so don't merge renovate/python-3.x
 pip install -r requirements.txt && ansible-galaxy collection install -r requirements.yml
 python3 -m unittest discover -s scripts/tests -p 'test_maintenance*.py' -v
-python3 scripts/tests/test_<name>.py  # proxmox_csi_bootstrap, node_retirement, csi_preflight, drain_recovery,
-                                      # proxmox_csi_storage, deploy_lock, i915_compat, i915_acceptance,
+python3 scripts/tests/test_<name>.py  # proxmox_csi_bootstrap, node_retirement, deploy_preflight, drain_recovery,
+                                      # deploy_lock, i915_compat, i915_acceptance,
                                       # proxmox_backup, proxmox_guest_startup
 ansible-lint --offline                # no path argument: `.` silently skips roles/
 ```
@@ -52,8 +52,6 @@ Playbook runs need the real vault, SSH key and `PROXMOX_*` env; the inventory qu
   which change nothing but connect to live hosts with the vault and SSH key; `ansible-vault`; `gh workflow
   run`; merging PRs; `kubectl`/`helm` against the cluster; `scripts/maintenance_lock.py` acquire/release;
   `scripts/maintenance_lock_op.sh` hold/release.
-- Never run `proxmox-csi-storage.yml`. Task 5.4 deleted the Proxmox CSI pool, role, user, token and ACLs
-  on 2026-12-06, and a run would recreate them (`docs/proxmox-csi-storage.md`).
 
 ## Before calling a change done
 

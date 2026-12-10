@@ -128,7 +128,8 @@ journalctl -u homelab-backup@backup.service | grep -E 'PROBLEM|Added to the repo
 
 All six live only in `/etc/homelab-backup/` on `pve` (directory `0700`, files `0600`, root). They never go in
 git, Ansible Vault, CI or logs, and restic excludes the directory. The role checks they exist and refuses loose
-modes; it never creates them. Place a lost one by hand from Ben's copy.
+modes; it never creates them. Place a lost one by hand from Ben's copy; `garage.curlrc` is
+the exception: replace it with a new Garage key.
 
 | File | What |
 |---|---|
@@ -137,7 +138,7 @@ modes; it never creates them. Place a lost one by hand from Ben's copy.
 | `healthchecks.env` | ping URLs as `HC_BACKUP=`, `HC_MAINT=`, `HC_HEALTH=` |
 | `apps.key` | TrueNAS `apps` encryption key (opens the raw replicas) |
 | `usbbk.key` | `usbbk` pool key (hex) |
-| `garage.curlrc` | read-only Garage key for bucket `terraform-state`, as the curl config line `user = "<key id>:<secret>"`. Lost: create a new key on VM300 (`garage key create`, then `garage bucket allow --read terraform-state`) instead of restoring it |
+| `garage.curlrc` | read-only Garage key for bucket `terraform-state`, as the curl config line `user = "<key id>:<secret>"`. Lost: create a new key on VM300 (`garage key create pve-backup-tfstate`, then `garage bucket allow --read terraform-state --key pve-backup-tfstate`) instead of restoring it |
 
 Ben keeps copies in iCloud Keychain, together with the Storage Box sub-account password, the Hetzner login and
 2FA recovery codes, the Ansible Vault password and the GitHub recovery codes. The key kit

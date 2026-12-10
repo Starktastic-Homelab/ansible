@@ -28,6 +28,8 @@ LOG = []
 # connected never times out over NFSv4; the unit's TimeoutStartSec bounds that.
 NFS_OPTIONS = 'ro,soft,nfsvers=4.1,nosuid,nodev,noexec'
 CHECKS = {'backup': 'HC_BACKUP', 'maint': 'HC_MAINT', 'health': 'HC_HEALTH'}
+# The Terraform state bucket is written from the CI box: bound what root on this host stages from it.
+MAX_STATES = 16
 
 
 class Refused(Exception):
@@ -39,9 +41,9 @@ def log(message):
     print(message, flush=True)
 
 
-def run(argv):
+def run(argv, text=True):
     log('$ ' + ' '.join(argv))
-    return subprocess.run(argv, capture_output=True, text=True)
+    return subprocess.run(argv, capture_output=True, text=text)
 
 
 def sh(argv):
@@ -212,7 +214,7 @@ def s3_argv(cfg, key=None):
     """curl signs with the read-only Garage key in garage.curlrc (-K), so the key never shows in argv or the log."""
     s3 = cfg['tfstate_s3']
     url = f'{s3["endpoint"].rstrip("/")}/{s3["bucket"]}' + (f'/{quote(key, safe="/")}' if key else '?list-type=2')
-    return ['curl', '-fsS', '--max-time', '120', '--max-filesize', '64M', '-K', str(SECRETS / 'garage.curlrc'),
+    return ['curl', '-fsS', '--max-time', '120', '--max-filesize', '16M', '-K', str(SECRETS / 'garage.curlrc'),
             '--aws-sigv4', f'aws:amz:{s3["region"]}:s3', url]
 
 
@@ -226,7 +228,7 @@ def state_keys(listing):
 def state_problem(text):
     try:
         state = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
         return 'not JSON'
     if not (isinstance(state, dict) and state.get('version') == 4 and isinstance(state.get('lineage'), str)
             and state['lineage'] and isinstance(state.get('serial'), int)):
@@ -234,45 +236,56 @@ def state_problem(text):
     return None
 
 
+def stage_state(cfg, base, key):
+    """Fetch one state and atomically replace its staged copy. Returns the problem, or None."""
+    if Path(key).is_absolute() or '..' in Path(key).parts:
+        return f'refused: the key leaves {base}'
+    target = base / key
+    if not target.exists() and len(list(base.rglob('*.tfstate'))) >= MAX_STATES:
+        return f'refused: {base} already holds {MAX_STATES} states'
+    fetched = run(s3_argv(cfg, key), text=False)  # bytes: the staged copy must match the bucket's exactly
+    if fetched.returncode:
+        return f'curl exited {fetched.returncode}: {fetched.stderr.decode(errors="replace").strip()[-300:]}'
+    if problem := state_problem(fetched.stdout):
+        return problem
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(f'.{target.name}.tmp')
+    temp.write_bytes(fetched.stdout)
+    temp.chmod(0o600)
+    os.replace(temp, target)
+    return None
+
+
 def tfstate(cfg):
     """Copy every Terraform state in Garage (VM300) into MOUNT_ROOT/tfstate, which the daily snapshot already holds.
-    A failure keeps the last good copy. Problems name the key and the reason, never the state: the log goes to
-    healthchecks.io."""
+    A failure keeps the last good copy and never stops the uploads. Problems name the key (repr, so a key can't
+    forge a line) and the reason, never the state: the log goes to healthchecks.io."""
     base = MOUNT_ROOT / 'tfstate'
     try:
         base.mkdir(parents=True, exist_ok=True)
         base.chmod(0o700)  # tnrepl has a shell here, and state can hold secrets
-        listing = run(s3_argv(cfg))
+        listing = run(s3_argv(cfg), text=False)
         if listing.returncode:
-            return [f'terraform state: listing failed, curl exited {listing.returncode}: {listing.stderr.strip()[-300:]}']
+            return [f'terraform state: listing failed, curl exited {listing.returncode}: '
+                    f'{listing.stderr.decode(errors="replace").strip()[-300:]}']
         # shortcut: first page only (1000 keys), paginate if a bucket ever nears that
         keys, truncated = state_keys(listing.stdout)
-    except (OSError, ET.ParseError) as error:
-        return [f'terraform state: listing failed: {type(error).__name__}: {error}']
+    except Exception as error:  # anything the bucket (or an old sources.json) holds must not skip the uploads
+        return [f'terraform state: listing failed: {type(error).__name__}']
     if truncated:
         return ['terraform state: the bucket listing is truncated; nothing copied']
     if not keys:
         return ['terraform state: no *.tfstate object in the bucket']
+    if len(keys) > MAX_STATES:
+        return [f'terraform state: {len(keys)} states in the bucket, over {MAX_STATES}; nothing copied']
     problems = []
     for key in keys:
-        if Path(key).is_absolute() or '..' in Path(key).parts:
-            problems.append(f'terraform state: refused key {key!r}, which leaves {base}')
-            continue
-        fetched = run(s3_argv(cfg, key))
-        problem = (f'curl exited {fetched.returncode}: {fetched.stderr.strip()[-300:]}' if fetched.returncode
-                   else state_problem(fetched.stdout))
-        if not problem:
-            target = base / key
-            temp = target.with_name(f'.{target.name}.tmp')
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temp.write_text(fetched.stdout)
-                temp.chmod(0o600)
-                os.replace(temp, target)
-            except OSError as error:
-                problem = f'write failed: {error}'
+        try:
+            problem = stage_state(cfg, base, key)
+        except Exception as error:  # one bad key holds back neither the others nor the uploads
+            problem = type(error).__name__
         if problem:
-            problems.append(f'terraform state: {key} kept its last good copy: {problem}')
+            problems.append(f'terraform state: {key!r} kept its last good copy: {problem}')
     return problems
 
 

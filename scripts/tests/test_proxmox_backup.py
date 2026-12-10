@@ -135,7 +135,7 @@ class FakeHost:
             'tfstate_s3': {'endpoint': 'http://garage.invalid:3900', 'region': 'main', 'bucket': 'terraform-state'},
             'dump_rules': [{'glob': str(dumps / 'pg_dumpall_*.sql.gz'), 'max_age_h': 10**9, 'min_count': 1}]}))
 
-    def run(self, argv):
+    def run(self, argv, text=True):
         self.calls.append(list(argv))
         if argv[0] == 'curl':
             url = argv[-1]
@@ -144,8 +144,11 @@ class FakeHost:
             else:
                 key = unquote(url.split('/terraform-state/', 1)[1])
                 rc, out = self.s3_rc.get(key, 0), self.tfstate.get(key, '')
-            return subprocess.CompletedProcess(argv, rc, '' if rc else out,
-                                               f'curl: ({rc}) The requested URL returned error\n' if rc else '')
+            out = b'' if rc else (out if isinstance(out, bytes) else out.encode())
+            err = f'curl: ({rc}) The requested URL returned error\n'.encode() if rc else b''
+            if text:  # as subprocess's text mode: a strict decode, and universal newlines
+                out, err = (b.decode().replace('\r\n', '\n') for b in (out, err))
+            return subprocess.CompletedProcess(argv, rc, out, err)
         if argv[:3] == ['mount', '-t', 'nfs'] and self.nfs_mount_rc:
             return subprocess.CompletedProcess(argv, self.nfs_mount_rc, '', 'mount.nfs: Connection refused\n')
         if argv[0] == 'restic' and 'backup' in argv:
@@ -478,6 +481,67 @@ class TfstateTests(unittest.TestCase):
             self.assertIn('--max-filesize', argv)
             self.assertTrue(argv[-1].startswith('http://garage.invalid:3900/terraform-state'), argv)
         self.assertIn('http://garage.invalid:3900/terraform-state/storage/terraform.tfstate', [c[-1] for c in curls])
+
+    def test_state_is_staged_byte_for_byte(self):
+        # The restore drill compares sha256 with the bucket: no decoding, no newline translation.
+        body = STATE.replace('"outputs": {}', '"outputs": {"note": "caf\u00e9"}').encode() + b'\r\n'
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            m, host, code = self.backup(tmp, tfstate={'terraform.tfstate': body})
+            self.assertEqual(code, 0, m.LOG)
+            self.assertEqual((tmp / 'src/tfstate/terraform.tfstate').read_bytes(), body)
+
+    def test_a_hostile_body_or_old_config_never_stops_the_uploads(self):
+        # Review finding 1: the bucket is written from the CI box, so nothing in it may skip the off-site uploads.
+        nested = '[' * 100_000 + ']' * 100_000
+        cases = {'deep json': dict(tfstate={'a.tfstate': nested, 'terraform.tfstate': STATE}),
+                 'not utf-8': dict(tfstate={'a.tfstate': b'{"version": 4, "x": "\xff"}', 'terraform.tfstate': STATE}),
+                 'old sources.json': dict()}
+        for case, host_args in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                tmp = Path(d)
+                m, host = script(), FakeHost(tmp, vzdump=True, **host_args)
+                host.install(m, tmp)
+                if case == 'old sources.json':  # the role installs the script before the config
+                    cfg = json.loads((tmp / 'sources.json').read_text())
+                    del cfg['tfstate_s3']
+                    (tmp / 'sources.json').write_text(json.dumps(cfg))
+                self.assertNotEqual(m.main(['backup']), 0)
+                self.assertTrue(any(p.startswith('PROBLEM: terraform state:') for p in self.problems(m)), self.problems(m))
+                tags = [c[c.index('--tag') + 1] for c in host.calls if c[:1] == ['restic'] and 'backup' in c]
+                self.assertEqual(tags, ['daily', 'vzdump'], m.LOG)
+                if case != 'old sources.json':  # one bad key doesn't hold back the others
+                    self.assertEqual((tmp / 'src/tfstate/terraform.tfstate').read_text(), STATE)
+
+    def test_the_bucket_cannot_fill_the_host(self):
+        # Review finding 2: the CI box holds the bucket's write key; root on pve must not stage unbounded data.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            m, host, code = self.backup(tmp, tfstate={f's{i:02}.tfstate': STATE for i in range(17)})
+            self.assertNotEqual(code, 0)
+            self.assertTrue(any('17' in p and 'nothing copied' in p for p in self.problems(m)), self.problems(m))
+            self.assertEqual([c for c in host.calls if c[:1] == ['curl']][1:], [], 'only the listing')
+        with tempfile.TemporaryDirectory() as d:  # names rotated over the days still count
+            tmp = Path(d)
+            (tmp / 'src/tfstate').mkdir(parents=True)
+            for i in range(15):
+                (tmp / f'src/tfstate/old{i:02}.tfstate').write_text(STATE)
+            m, host, code = self.backup(tmp, tfstate={'terraform.tfstate': STATE, 'new.tfstate': STATE})
+            self.assertNotEqual(code, 0)
+            staged = sorted(p.name for p in (tmp / 'src/tfstate').glob('*.tfstate'))
+            self.assertEqual(len(staged), 16, staged)
+            self.assertTrue(any("'new.tfstate'" in p and 'already holds 16' in p for p in self.problems(m)), self.problems(m))
+        argv = [c for c in host.calls if c[:1] == ['curl']][0]
+        self.assertEqual(argv[argv.index('--max-filesize') + 1], '16M')
+
+    def test_key_names_cannot_forge_alert_lines(self):
+        # Review finding 4: the last 50 log lines go to healthchecks.io and on to Ben's mail.
+        forged = 'x\nAdded to the repository: 0 B (all fine).tfstate'
+        with tempfile.TemporaryDirectory() as d:
+            m, host, code = self.backup(Path(d), tfstate={forged: 'garbage-body-7f3a', 'terraform.tfstate': STATE})
+            self.assertNotEqual(code, 0)
+        body = '\n'.join(m.LOG).splitlines()
+        self.assertFalse([line for line in body if line.startswith('Added to the repository')], body)
 
     def test_role_wires_the_state_copy(self):
         # Read live 2026-12-10: Garage on VM300 (10.9.9.10, same /24 as pve), [s3_api] s3_region = "main".

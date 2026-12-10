@@ -14,7 +14,7 @@ class PreflightTests(unittest.TestCase):
     def test_stable_identity_passes_but_template_transition_is_refused(self):
         init_plugin_loader()
         filter_loader.add_directory(str(ROOT / 'filter_plugins'))
-        play = DataLoader().load_from_file(str(ROOT / 'csi-activation-preflight.yml'), trusted_as_template=True)[0]
+        play = DataLoader().load_from_file(str(ROOT / 'deploy-preflight.yml'), trusted_as_template=True)[0]
         conditions = next(t['ansible.builtin.assert']['that'] for t in play['tasks']
                           if t['name'] == 'Refuse visibility or inventory drift')
         permissions = {'/vms': {'VM.Audit': 1}, '/pool': {'Pool.Audit': 1}, '/access': {'Sys.Audit': 0}}

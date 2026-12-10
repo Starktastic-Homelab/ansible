@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/diagrams/banner.svg" alt="ansible, stage 3 of 4 in the Starktastic Homelab: configures the Proxmox host, installs K3s and bootstraps Argo CD. 9 playbooks, 12 roles, 8 plays to a cluster, 10 workflows.">
+  <img src="docs/diagrams/banner.svg" alt="ansible, stage 3 of 4 in the Starktastic Homelab: configures the Proxmox host, installs K3s and bootstraps Argo CD. 16 playbooks, 15 roles, 8 plays to a cluster, 15 workflows.">
 </p>
 
 <p align="center">
@@ -98,7 +98,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `k3s.yml` | The cluster playbook: eight plays, from waiting for SSH to the Argo CD root app |
 | `i915-sriov.yml`, `i915-acceptance.yml` | Host GPU driver install, and the capture and acceptance checks around it |
 | `proxmox-backup.yml`, `proxmox-guest-startup.yml`, `proxmox-workflow-dispatch.yml`, `proxmox-zfs-trim.yml`, `ser2net.yml` | Host playbooks, each deployed by its own workflow |
-| `proxmox-csi-storage.yml`, `csi-activation-preflight.yml`, `maintenance-runner.yml` | Manual playbooks: the retired Proxmox CSI setup (never run it), the read-only API and sealing preflight, and the runner setup |
+| `deploy-preflight.yml`, `maintenance-runner.yml` | Manual playbooks: the read-only API and sealing preflight, and the runner setup |
 | `roles/` | The roles listed below |
 | `inventory/` | `proxmox.yml`, the dynamic inventory from Proxmox tags, and `hosts.yml`, the Proxmox host |
 | `group_vars/` | K3s version, API address, NFS, node retirement, the storage VM and the host driver pin; `all/secrets.yml` is an Ansible Vault file |
@@ -119,7 +119,6 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `proxmox_workflow_dispatch` | Proxmox host | Timers that dispatch workflows on a schedule GitHub cannot drop (the storage backstop) |
 | `proxmox_zfs_trim` | Proxmox host | Weekly full trim of opted-in ZFS pools (Debian's script; rpool opted in, NVMe pools by default) |
 | `ser2net` | Proxmox host | Exposes the Zigbee USB dongle on TCP port 3333 |
-| `proxmox_csi_storage` | nothing (retired) | Retired with Proxmox CSI and kept as the record of how the `k3s-block` NFS storage was registered. Never run it: it would recreate the pool, role, user, token and ACLs that were deleted on 2026-12-06 |
 | `maintenance_runner` | the runner VM, by hand | Creates the maintenance directory and the marker that identifies this runner, reboots VM300 10 s after a kernel oops, and installs the daily Docker and workspace cleanup timer |
 
 ## Workflows
@@ -137,7 +136,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `proxmox-zfs-trim.yml` | push that changes the trim role or its vars, manual | Installs the weekly trim timer |
 | `ser2net.yml` | push that changes the ser2net role, manual | Deploys the Zigbee serial bridge |
 | `i915-acceptance.yml` | manual, or called | Proves GPU acceleration works on the running stack or after a reboot |
-| `csi-activation-preflight.yml` | manual | Read-only check of the deployment token's API visibility and TLS, and of sealed-secret recovery with the external Vault key |
+| `deploy-preflight.yml` | manual | Read-only check of the deployment token's API visibility and TLS, and of sealed-secret recovery with the external Vault key |
 
 Everything that talks to the host or the cluster runs on the self-hosted runner. `format.yml`, the lint
 job of `validate.yml`, the metadata job of `i915-compat.yml` and the `handoff` job of `deploy.yml` run on
@@ -181,7 +180,7 @@ gh workflow run i915-acceptance.yml -f mode=post-reboot -f installation_run_id=<
 - [Backup and restore](docs/backup-and-restore.md): schedules, retention, every restore path and the drills.
 - [Intel i915 SR-IOV](docs/i915-sriov.md): why host and guest versions differ, host-driver recovery, acceptance modes.
 - [Maintenance coordination](docs/maintenance-coordination.md): the shared lock, drain recovery, node retirement, recovering a failed run, the retired Proxmox CSI topology.
-- [Proxmox CSI storage](docs/proxmox-csi-storage.md): the retired storage, pool and token setup. Never run it.
+- [k3s-block storage](docs/k3s-block-storage.md): how the NFS storage that holds the storage VM's disks was registered.
 - [Maintenance execution exclusion](docs/maintenance-execution.md): the per-runner execution mutex in the lock helper.
 - [Runner qualification, 2026-09-21](docs/maintenance-runner-qualification-2026-09-21.md): the record for the maintenance runner.
 - [Supervised executor](docs/maintenance-executor.md) and its [qualification](docs/maintenance-executor-qualification-2026-09-30.md): historical, the executor is retired.

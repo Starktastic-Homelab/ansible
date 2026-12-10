@@ -26,11 +26,17 @@ flowchart LR
 
 | Tag | Contents |
 |---|---|
-| `daily` | `/srv/backup-src/{k3s-block,pv}`, `/etc` (including `/etc/pve`), `/usbbk/git`, `/root`; minus `/etc/homelab-backup` and the excludes in `/etc/homelab-backup.d/excludes.txt` (six images: five re-initialised blank after a loss, see **Re-initialise an excluded image**, and the storage VM's regen disk `images/9998/vm-9998-disk-1.raw`; Immich `thumbs/` and `encoded-video/`; `/etc/homelab-dispatch`, the workflow dispatch token, restorable from the vault) |
+| `daily` | `/srv/backup-src/{k3s-block,pv}`, `/etc` (including `/etc/pve`), `/usbbk/git`, `/root`; minus `/etc/homelab-backup` and the excludes in `/etc/homelab-backup.d/excludes.txt` (the storage VM's regen disk `images/9998/vm-9998-disk-1.raw`, see **Re-initialise an excluded image**; Immich `thumbs/` and `encoded-video/`; `/etc/homelab-dispatch`, the workflow dispatch token, restorable from the vault) |
 | `vzdump` | the newest `vzdump-qemu-300-*.vma` (Garage Terraform state). The VM100 dump stays local. |
 | `nfs` | `/srv/backup-src/immich`, uploaded last so a broken share can't hold back the others |
 
 - **Deletion protection:** Storage Box automatic snapshots, weekly, managed only from the Hetzner Console.
+- **Retained volumes (ADR 0017 in apps):** LVs on the storage VM's two data disks in `k3s-block`.
+  `images/9998/vm-9998-disk-0.raw` holds VG `retained` and goes off-site in tag `daily`.
+  `images/9998/vm-9998-disk-1.raw` holds VG `regen`, the five regenerable volumes, and is excluded. Task 5.7
+  deleted every old Proxmox CSI image `images/9999/vm-9999-*.raw` on 2026-12-09/10, and their five excludes went
+  with them. `daily` snapshots taken before then still hold the old images that were not excluded, until they age
+  out.
 
 ### Schedules (Asia/Jerusalem)
 
@@ -165,7 +171,7 @@ R() { restic -o "sftp.command=ssh -F /etc/homelab-backup.d/ssh_config storagebox
 
 R snapshots
 R snapshots --tag nfs
-R ls latest --tag daily /srv/backup-src/k3s-block/images/9999
+R ls latest --tag daily /srv/backup-src/k3s-block/images/9998
 R stats
 ```
 
@@ -186,10 +192,14 @@ has no `PROBLEM` line, and restore by snapshot ID, not `latest`. Check free spac
 
 ### One image from the replica
 
-The fastest path: up to 2 weeks of 6-hourly history, on the same host. Copy the image byte for byte under its
-original name, so the startup guards accept it. This path has not been drilled as a full restore into a live app.
+The fastest path: up to 2 weeks of 6-hourly history, on the same host. The images are the storage VM's data disks:
+`vm-9998-disk-0.raw` (`retained`) and `vm-9998-disk-1.raw` (`regen`). Putting one back rolls every volume on it back,
+so it runs inside apps `docs/runbooks/storage-vm-restore.md` "Whole-disk restore", which owns the drain, the holds
+and the boot. For one app's files with the live disk untouched, use that runbook's "Single app from a ZFS clone"
+instead. Copy the image byte for byte under its original name. This whole-disk copy has not been drilled on the
+production storage VM; gate C1 (2026-12-01/02, apps migration plan Task 4.C1) ran the clone and restic paths once.
 
-1. From the runner, scale the app to 0 and wait until its pod is gone and its volume is detached.
+1. Follow the apps runbook until the storage VM (VM 101) is shut down and `qm status 101` reads `stopped`.
 2. Mount a replica snapshot read-only (hold the lock):
 
    ```bash
@@ -200,34 +210,40 @@ original name, so the startup guards accept it. This path has not been drilled a
    mount -t zfs -o ro usbbk/tn/k3s-block@auto-<date> /srv/restore-src
    ```
 
-3. Copy it over the live image, then compare. **This overwrites the live image.** Check `<name>` and that
-   `$live` is the scaled-down app's volume first, and keep a rollback copy until the app is verified:
+3. Copy it over the live image, then compare. **This overwrites the live image.** Check `$n` and that
+   the storage VM is stopped first, and keep a rollback copy until the apps are verified:
 
    ```bash
-   live=$(pvesm path k3s-block:9999/vm-9999-<name>.raw)
+   n=0   # 0 = retained, 1 = regen
+   live=$(pvesm path k3s-block:9998/vm-9998-disk-$n.raw)
    ls -ls "$live"
-   cp --sparse=always "$live" "$live.pre-restore"   # remove once the app is verified
-   cp --sparse=always /srv/restore-src/images/9999/vm-9999-<name>.raw "$live"
-   sha256sum /srv/restore-src/images/9999/vm-9999-<name>.raw "$live"
+   cp --sparse=always "$live" "$live.pre-restore"   # remove once the apps are verified
+   cp --sparse=always /srv/restore-src/images/9998/vm-9998-disk-$n.raw "$live"
+   sha256sum /srv/restore-src/images/9998/vm-9998-disk-$n.raw "$live"
    umount /srv/restore-src
    ```
 
-4. Scale the app back up. For `apps/pv` data, mount `usbbk/tn/pv@auto-<date>` the same way and copy files back.
+4. Go on with the apps runbook from its step 3 (the holds); its step 4 boots the storage VM. For `apps/pv` data,
+   mount `usbbk/tn/pv@auto-<date>` the same way and copy files back.
 
 ### One image from restic
 
-Measured 2026-11-13: `vm-9999-postgres.raw` (16 GiB, sparse) in 53 s, `vm-9999-immich-postgres.raw` (10 GiB) in
-32 s. That is the single-volume RTO from the Storage Box.
+Measured 2026-11-13 on the old per-app images: `vm-9999-postgres.raw` (16 GiB, sparse) in 53 s,
+`vm-9999-immich-postgres.raw` (10 GiB) in 32 s. Gate C1 restored the retained disk (232 GiB, sparse) in 129 s on
+2026-12-02, when it held 15 volumes; it holds 28 now.
+The time scales with the allocated data, so 129 s is a lower bound; measure it again at the next quarterly drill.
+The regen disk is excluded, so it never restores from restic.
 
 ```bash
 R snapshots --tag daily
 R restore <snapshot-id> --target /usbbk/restore --sparse \
-  --include /srv/backup-src/k3s-block/images/9999/vm-9999-<name>.raw
-ls -ls /usbbk/restore/srv/backup-src/k3s-block/images/9999/
+  --include /srv/backup-src/k3s-block/images/9998/vm-9998-disk-0.raw
+ls -ls /usbbk/restore/srv/backup-src/k3s-block/images/9998/
 ```
 
 Then put it in place as in steps 1, 3 and 4 above (including the rollback copy), copying from `/usbbk/restore/srv/backup-src/...`, and remove
-the restored copy afterwards. Files from `apps/pv` restore the same way from `/srv/backup-src/pv/...`.
+the restored copy afterwards. For one app's files, apps `storage-vm-restore.md` "Off-site restic restore" takes the
+same file. Files from `apps/pv` restore the same way from `/srv/backup-src/pv/...`.
 
 ### Whole apps-pool loss
 
@@ -242,7 +258,7 @@ inside VM100 nor a 2.4 to 2.3 send has been tried. Outline:
    key kit's apps key. Clear `readonly` on the restored datasets.
 4. Hand the disk back to `pve`, re-run the role, and check the replication task before relying on it.
 
-If `usbbk` is lost too, restore the images from restic tag `daily` instead, and re-initialise the five it excludes
+If `usbbk` is lost too, restore the retained disk from restic tag `daily` instead. The regen disk has no copy there
 (**Re-initialise an excluded image**).
 
 ### Immich
@@ -276,7 +292,7 @@ If `usbbk` is lost too, restore the images from restic tag `daily` instead, and 
   ```
 
   The Immich database comes from `backups/immich-db-backup-*.sql.gz` in the same snapshot, or from the
-  `vm-9999-immich-postgres.raw` image in tag `daily`.
+  `immich-postgres` LV on the retained disk in tag `daily`.
 
 ### First upload of a large repository
 
@@ -340,8 +356,8 @@ drop both entries carrying the drill key's comment, keep both `pve-restic` entri
    ```
 
 4. Rebuild in order: TrueNAS from the key kit's config, then `pve` from `/etc` in tag `daily` and this repo, then
-   the cluster from git (the mirrors are in tag `daily` under `/usbbk/git`), the volumes from tag `daily`
-   (re-initialise the five excluded images, see **Re-initialise an excluded image**), Immich from tag `nfs`, and
+   the cluster from git (the mirrors are in tag `daily` under `/usbbk/git`), the storage VM's retained disk from tag
+   `daily` (the regen disk has no off-site copy, see **Re-initialise an excluded image**), Immich from tag `nfs`, and
    Garage's Terraform state from the VM300 dump in tag `vzdump`.
 
 If the repository itself was wiped, the weekly Storage Box snapshots under `/.zfs/snapshot/` are read-only copies
@@ -360,140 +376,21 @@ Known gaps:
 
 ### Re-initialise an excluded image
 
-Restic tag `daily` never holds `vm-9999-{prometheus,alertmanager,loki,tempo,karakeep-meilisearch}.raw` (the
-excludes); only the `usbbk/tn/k3s-block` replica holds a copy (the 2026-10-16 monitoring cutover copies were
-deleted on 2026-11-16, Ben's decision). This section applies when the live image is missing **and** no
-`usbbk/tn/k3s-block@auto-*` snapshot has it, or `usbbk` itself is lost. To check the replica, hold the lock
-(**Hold the backup lock**) and run `ls /srv/restore-src/images/9999/` on each snapshot mounted as in **One image
-from the replica**.
-
-The storage VM's regen disk (`images/9998/vm-9998-disk-1.raw`, ADR 0017) is excluded too, and not by the `vm-9999`
-steps in this section. Its only copy is the replica: restore it as in apps `docs/runbooks/storage-vm-restore.md`
-"Whole-disk restore", with the file from **One image from the replica** (its step 2) and the regen VG handled as in
-step 3 ("If `regen` was restored too"). `storage-vm-rebuild.md` does not cover it: that runbook keeps both data disks.
-With no replica copy, a blank re-creation has no runbook yet and needs Ben: a new volume on `k3s-block`, a regen-only
+The only excluded image is the storage VM's regen disk (`images/9998/vm-9998-disk-1.raw`, VG `regen`, ADR 0017).
+It holds the five regenerable volumes: Prometheus, Alertmanager, Loki, Tempo and the Karakeep Meilisearch index.
+Restic tag `daily` never holds it. Its only copy is the `usbbk/tn/k3s-block` replica: restore it as in apps
+`docs/runbooks/storage-vm-restore.md` "Whole-disk restore", with the file from **One image from the replica** (its
+step 2) and the regen VG handled as in step 3 ("If `regen` was restored too"). `storage-vm-rebuild.md` does not
+cover it: that runbook keeps both data disks. With no replica copy, a blank re-creation has no runbook yet and needs Ben: a new volume on `k3s-block`, a regen-only
 VG bootstrap (`storage-vm-bootstrap.md` refuses a VM that already has LVs), and `storage-vm-crashed-create.md`
 "lost (ledgered, LV missing)" for each regen id. Until one of these is done, every `storage.yml` dry run fails on the
 missing VG, so retained creates and grows wait too (ADR 0017, migration plan D42).
 
-**Pre-approved.** Ben decided on 2026-11-16 that these five images may be re-initialised blank, accepting the loss
-of their history, once the checks above show no replica copy. No further approval is needed. This is the only
-exception to the apps rule against creating a marker or initialising an empty replacement (apps
-`docs/runbooks/monitoring-storage.md`, `docs/runbooks/operations-home-storage.md`). It covers only a missing
-image; one that exists but is damaged still needs Ben.
-
-Decision order:
-
-1. **The replica.** Restore from `usbbk/tn/k3s-block` as in **One image from the replica**.
-2. **Blank re-initialisation**, below.
-
-What is lost:
-
-| Image | Lost | After |
-|---|---|---|
-| `vm-9999-prometheus.raw` | metrics, up to 15d / 8GB | none |
-| `vm-9999-loki.raw` | logs, up to 30d | none |
-| `vm-9999-tempo.raw` | traces, up to 72h | none |
-| `vm-9999-alertmanager.raw` | silences and the notification log | re-create long-lived silences (git has no record of them); firing alerts may notify again |
-| `vm-9999-karakeep-meilisearch.raw` | the search index | Reindex All Bookmarks (below) |
-
-Meilisearch is a sidecar in the Karakeep pod, so while its image is missing Karakeep is down too.
-
-Each image must match its PV in apps
-`infrastructure/base-configs/templates/{monitoring,operations-home}-block-storage/`: ext4, handle
-`homelab//k3s-block/9999/vm-9999-<name>.raw`, and this size:
-
-| `<name>` | Size | Root owner | Contents (besides the marker) |
-|---|---|---|---|
-| `prometheus` | `16G` | `0:0` | dirs `prometheus-db/`, `prometheus-db/wal/`, `1000:2000` |
-| `alertmanager` | `2G` | `0:0` | dir `alertmanager-db/`, empty files `alertmanager-db/silences` and `alertmanager-db/nflog`, all `1000:2000` |
-| `loki` | `10G` | `10001:10001` | dirs `wal/`, `chunks/`, `tsdb-shipper-active/`, `compactor/`, `10001:10001` |
-| `tempo` | `5G` | `10001:10001` | dirs `wal/`, `traces/`, `10001:10001` |
-| `karakeep-meilisearch` | `4G` | `0:0` | nothing (Meilisearch writes its version marker on first start) |
-
-The marker is `.homelab-<name>-data` in the filesystem root, mode `0644`, containing exactly `homelab/<name>/data/v1`
-and a newline. Loki and Tempo also need the root itself owned `10001:10001`: they create `rules/`,
-`tsdb-shipper-cache/` (Loki) and `live-store/` (Tempo) there. The guard does not check this, so it passes and the
-engine then crash-loops.
-
-`k3s-block` is a Proxmox NFS storage (TrueNAS `/mnt/apps/k3s-block`, `vers=4.2`, `images` content). In `pvesm
-alloc` the `G` suffix is GiB, so `16G` matches `16Gi`; raw images are created sparse. Root writes there work: the
-2026-11-16 dry run ran `pvesm alloc`, `mkfs.ext4` and the loop mount there as root. If one of them fails with
-permission denied, check the share's root mapping on TrueNAS before anything else.
-
-The image is built under a temporary name and linked into place only after it is unmounted: the CSI driver keeps
-retrying the attach of the missing handle, and must not attach a half-built image.
-
-On `pve` as root, one image at a time:
-
-1. Set the name, derive the size, and check the image is absent:
-
-   ```bash
-   n=prometheus   # or alertmanager, loki, tempo, karakeep-meilisearch
-   case $n in prometheus) size=16G;; alertmanager) size=2G;; loki) size=10G;; tempo) size=5G;;
-     karakeep-meilisearch) size=4G;; *) size=; echo "STOP: unknown name";; esac
-   pvesm list k3s-block --vmid 9999 | grep -F "vm-9999-$n" && echo "STOP: an image exists" || echo "OK: absent"
-   # Available must exceed $size: the image is sparse, but the apps quota rules count its full size
-   pvesm status --storage k3s-block
-   ```
-
-2. Allocate, format and mount it under the temporary name. The `&&` chain stops at the first failure:
-
-   ```bash
-   tmp="vm-9999-$n-reinit.raw"
-   [ -n "$size" ] && pvesm alloc k3s-block 9999 "$tmp" "$size" --format raw &&
-     img=$(pvesm path "k3s-block:9999/$tmp") && ls -ls "$img" &&
-     mkfs.ext4 -q "$img" && mnt=$(mktemp -d) && mount -o loop "$img" "$mnt" &&
-     echo "OK: $img on $mnt" || echo "STOP: do not continue"
-   ```
-
-3. Lay it out, write the marker, unmount, and link it into place (`ln` refuses an existing name):
-
-   ```bash
-   case $n in
-     prometheus) install -d -o 1000 -g 2000 -m 0755 "$mnt/prometheus-db" "$mnt/prometheus-db/wal";;
-     alertmanager) install -d -o 1000 -g 2000 -m 0755 "$mnt/alertmanager-db" &&
-       install -o 1000 -g 2000 -m 0644 /dev/null "$mnt/alertmanager-db/silences" &&
-       install -o 1000 -g 2000 -m 0644 /dev/null "$mnt/alertmanager-db/nflog";;
-     loki) chown 10001:10001 "$mnt" &&
-       install -d -o 10001 -g 10001 -m 0755 "$mnt"/{wal,chunks,tsdb-shipper-active,compactor};;
-     tempo) chown 10001:10001 "$mnt" && install -d -o 10001 -g 10001 -m 0755 "$mnt"/{wal,traces};;
-   esac
-   printf 'homelab/%s/data/v1\n' "$n" > "$mnt/.homelab-$n-data" && chmod 0644 "$mnt/.homelab-$n-data"
-   ls -lanR "$mnt"
-   final="${img%/*}/vm-9999-$n.raw"
-   umount "$mnt" && rmdir "$mnt" && ln "$img" "$final" && rm "$img" && ls -ls "$final"
-   ```
-
-4. From the runner, delete the app's stuck pod so it retries the attach now instead of after its back-off:
-
-   ```bash
-   # monitoring: prometheus-kube-prometheus-stack-prometheus-0,
-   # alertmanager-kube-prometheus-stack-alertmanager-0, the loki and tempo pods
-   kubectl -n monitoring get pods
-   kubectl -n operations get pods     # karakeep
-   kubectl -n <namespace> delete pod <pod>
-   ```
-
-Post-checks:
-
-- The guard initContainer accepted it: `kubectl -n monitoring logs <pod> -c retained-state` prints `Retained
-  monitoring identity and native paths accepted.`; for Karakeep, `kubectl -n operations logs <pod> -c
-  retained-meilisearch` prints `Retained identity and native paths accepted.`
-- The pod is Ready and its engine has fresh data: Prometheus shows its targets up, Loki receives new logs, and Tempo
-  receives new spans (Grafana Explore). For Alertmanager, the `alertmanager-watchdog` check on healthchecks.io gets
-  pings again (about every 2 min).
-- Karakeep: run `Admin Settings > Background Jobs > Reindex All Bookmarks` (ADR 0010 in apps). If it fails with
-  `index_not_found`, restart Karakeep, then retry. Search is empty until it finishes.
-- If the CSI node stage fails on the new image, compare `dumpe2fs -h` features with a sibling image (the host's
-  e2fsprogs may enable features an older guest `fsck` lacks).
-
-Tested: a local Docker drill (2026-11-16) started all four monitoring engines, at the digests then on apps `main`,
-on this layout, with each guard accepting first, and took a first write (scrape, silence and notification log, log
-push, trace push). Prometheus and Alertmanager ran with operator-like args, not rendered through the operator. Loki
-and Tempo failed to start without the root owned `10001:10001`. Untested: the steps on `pve` (`pvesm alloc` on
-`k3s-block`, the loop mount over NFS, the rename, the CSI attach of the new image), Meilisearch, the real cluster
-configs, and long-running work (Prometheus head compaction, Loki retention, Tempo block flush).
+History. Before ADR 0017 these five volumes were separate Proxmox CSI images
+`vm-9999-{prometheus,alertmanager,loki,tempo,karakeep-meilisearch}.raw`, each excluded by its own line, with steps to
+re-initialise them blank that Ben pre-approved on 2026-11-16. Task 5.7 deleted every `vm-9999` image on
+2026-12-09/10, and the five excludes went with them. That approval and those steps covered only those images. They do
+not apply to the regen disk or its LVs. The old steps are in this file's git history.
 
 ## After a kernel crash
 
@@ -536,30 +433,28 @@ ZFS `arc_evict` oops during a backup left the host hung for 4.5 h. At boot syste
 
 The checklist below is the procedure. The 2026-11-13 run did it as one script under `systemd-run` that held the
 backup lock (`flock -n`), restored into `/usbbk/restore`, compared and removed the copies; it passed with both images
-and all 50 originals matching. That script is not in this repo: it pins one run's snapshot IDs.
+and all 50 originals matching. That script is not in this repo: it pins one run's snapshot IDs. That run used the old
+`vm-9999` images; the retained-disk items below have not been run as a quarterly test yet.
 
 - [ ] Check free space on `usbbk` and pick a `daily` and an `nfs` snapshot from runs that healthchecks shows green.
-- [ ] Restore `vm-9999-postgres.raw` and `vm-9999-immich-postgres.raw` with `--sparse`, and time each. Compare
-      with the 53 s and 32 s baseline.
-- [ ] Their `sha256` equals the same file in the replica snapshot that run read (mounted read-only).
-- [ ] PG system identifiers: attach each image with `losetup -r -P`, mount it `ro,noload` (`ro,norecovery` for
-      XFS), and `od -An -t u8 -N8 <pgdata>/global/pg_control` prints `7584099661242523698` (postgres) and
-      `7614955115223928876` (immich-postgres).
+- [ ] Restore the retained disk `images/9998/vm-9998-disk-0.raw` with `--sparse`, and time it. The 53 s and 32 s
+      baseline was for the old per-app `vm-9999` postgres images.
+- [ ] Its `sha256` equals the same file in the replica snapshot that run read (mounted read-only).
+- [ ] PG system identifiers: open the restored disk as in apps `storage-vm-restore.md` "Single app from a ZFS clone"
+      steps 3-5 (on the restored file, not a clone), and `od -An -t u8 -N8 <pgdata>/global/pg_control` on the
+      `postgres` and `immich-postgres` LVs prints `7584099661242523698` and `7614955115223928876`, the values
+      recorded on 2026-11-13.
 - [ ] 50 random Immich originals from tag `nfs` are byte-identical (`cmp`) to the live share on a read-only mount.
-- [ ] SQLite `integrity_check` on an app database from tag `daily`: restore a live block image (not a retired NFS
-      source), attach it with `losetup -r`, mount it `ro,noload` and check each `*.db`. Last run 2026-11-16 on the
-      Sonarr and Home Assistant images: every database `ok`.
-- [ ] Remove the restored copies; no mounts or loop devices left; `journalctl -k` clean.
-- [ ] Re-initialisation dry run: steps 1-3 of **Re-initialise an excluded image** with `n=loki` on a scratch name
-      (`tmp=vm-9999-reinit-drill.raw`, size `1G`, and `final=` a second scratch name), check `ls -lanR`, then
-      `pvesm free` both scratch names. Last run 2026-11-16 (1 s; layout, owners, marker bytes, `ln` refusing an
-      existing name and `e2fsck -fn` all as expected).
-- [ ] CSI attach of a re-initialised image: a scratch PV/PVC (`proxmox-retained`, RWOP, handle
-      `homelab//k3s-block/9999/vm-9999-csi-attach-drill.raw`) and a pod that reads the marker and writes as 10001,
-      then delete them and check that no VolumeAttachment or worker VM config (201, 202) still names the image before
-      `pvesm free`. Last run 2026-11-16 (attached in 15 s, all as expected).
+- [ ] SQLite `integrity_check` on an app database from tag `daily`: on the same restored disk, mount an app's LV
+      read-only and check each `*.db`. Last run 2026-11-16 on the old Sonarr and Home Assistant images: every
+      database `ok`.
+- [ ] Unwind as in the apps runbook's step 7, with `rm` of the restored copies in place of the `zfs destroy`; no
+      mounts, loop devices or `restore_*` VG left; `journalctl -k` clean.
 - [ ] Re-run `truenas-keykit-export.py` and store the new kit.
 - [ ] Record the times here.
+
+The re-initialisation dry run and the CSI attach drill (last run 2026-11-16) tested the old `vm-9999` images and went
+with them. No drill for the regen disk is written yet.
 
 ### Yearly DR drill
 

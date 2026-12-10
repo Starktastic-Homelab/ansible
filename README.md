@@ -98,28 +98,28 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `k3s.yml` | The cluster playbook: eight plays, from waiting for SSH to the Argo CD root app |
 | `i915-sriov.yml`, `i915-acceptance.yml` | Host GPU driver install, and the capture and acceptance checks around it |
 | `proxmox-backup.yml`, `proxmox-guest-startup.yml`, `proxmox-workflow-dispatch.yml`, `proxmox-zfs-trim.yml`, `ser2net.yml` | Host playbooks, each deployed by its own workflow |
-| `proxmox-csi-storage.yml`, `csi-activation-preflight.yml`, `maintenance-runner.yml` | Manual setup and checks for Proxmox CSI storage and the runner |
+| `proxmox-csi-storage.yml`, `csi-activation-preflight.yml`, `maintenance-runner.yml` | Manual playbooks: the retired Proxmox CSI setup (never run it), the read-only API and sealing preflight, and the runner setup |
 | `roles/` | The roles listed below |
 | `inventory/` | `proxmox.yml`, the dynamic inventory from Proxmox tags, and `hosts.yml`, the Proxmox host |
-| `group_vars/` | K3s version, API address, NFS, CSI topology and the host driver pin; `all/secrets.yml` is an Ansible Vault file |
+| `group_vars/` | K3s version, API address, NFS, node retirement, the storage VM and the host driver pin; `all/secrets.yml` is an Ansible Vault file |
 | `scripts/` | `maintenance_lock.py`, `i915_compat.py`, `i915_acceptance.py`, the GPU probe, secrets backup and restore, and the offline tests in `scripts/tests/` |
 | `docs/` | Runbooks and qualification records |
 
 | Role | Runs on | What it does |
 |---|---|---|
-| `k3s_common` | every K3s node, as a dependency | Kernel settings, registry credentials, a resolver for pods, the node config with its CSI topology labels, and the K3s install script |
+| `k3s_common` | every K3s node, as a dependency | Kernel settings, registry credentials, a resolver for pods, the node config, the iSCSI initiator, and the K3s install script |
 | `k3s_init` | first control-plane node | Starts the first K3s server with `--cluster-init`, deploys kube-vip, copies the kubeconfig to the runner |
 | `k3s_masters` | further control-plane nodes | Joins them through the kube-vip address |
 | `k3s_node_retirement` | workers, one at a time | Deletes the Node object of a replaced worker VM, after checking the Proxmox API and the maintenance lock |
 | `k3s_workers` | workers | Joins the agents and applies the worker and GPU labels |
-| `bootstrap_cluster` | the runner | CSI topology labels, a second CoreDNS replica, the Sealed Secrets key, the TLS restore, the helm-diff pin, Argo CD and its root app |
+| `bootstrap_cluster` | the runner | A second CoreDNS replica, the Sealed Secrets key, the TLS restore, the helm-diff pin, Argo CD and its root app |
 | `i915_sriov` | Proxmox host | Installs the DKMS driver, pins the kernel, sets the boot parameters and the seven virtual functions, schedules the reboot |
 | `proxmox_backup` | Proxmox host | The backup script and timers, the USB pool import, the vzdump job, a storage quota and the TrueNAS drift check |
 | `proxmox_guest_startup` | Proxmox host | Starts TrueNAS first and waits for it, reboots the host after a kernel oops, caps the ZFS ARC, pins the runner's memory, installs CPU microcode |
 | `proxmox_workflow_dispatch` | Proxmox host | Timers that dispatch workflows on a schedule GitHub cannot drop (the storage backstop) |
 | `proxmox_zfs_trim` | Proxmox host | Weekly full trim of opted-in ZFS pools (Debian's script; rpool opted in, NVMe pools by default) |
 | `ser2net` | Proxmox host | Exposes the Zigbee USB dongle on TCP port 3333 |
-| `proxmox_csi_storage` | Proxmox host, by hand | Registers the NFS storage, resource pool, role and API token for Proxmox CSI, and refuses anything that already differs |
+| `proxmox_csi_storage` | nothing (retired) | Retired with Proxmox CSI and kept as the record of how the `k3s-block` NFS storage was registered. Never run it: it would recreate the pool, role, user, token and ACLs that were deleted on 2026-12-06 |
 | `maintenance_runner` | the runner VM, by hand | Creates the maintenance directory and the marker that identifies this runner, reboots VM300 10 s after a kernel oops, and installs the daily Docker and workspace cleanup timer |
 
 ## Workflows
@@ -137,7 +137,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `proxmox-zfs-trim.yml` | push that changes the trim role or its vars, manual | Installs the weekly trim timer |
 | `ser2net.yml` | push that changes the ser2net role, manual | Deploys the Zigbee serial bridge |
 | `i915-acceptance.yml` | manual, or called | Proves GPU acceleration works on the running stack or after a reboot |
-| `csi-activation-preflight.yml` | manual | Read-only check before changing Proxmox CSI storage |
+| `csi-activation-preflight.yml` | manual | Read-only check of the deployment token's API visibility and TLS, and of sealed-secret recovery with the external Vault key |
 
 Everything that talks to the host or the cluster runs on the self-hosted runner. `format.yml`, the lint
 job of `validate.yml`, the metadata job of `i915-compat.yml` and the `handoff` job of `deploy.yml` run on
@@ -180,8 +180,8 @@ gh workflow run i915-acceptance.yml -f mode=post-reboot -f installation_run_id=<
 
 - [Backup and restore](docs/backup-and-restore.md): schedules, retention, every restore path and the drills.
 - [Intel i915 SR-IOV](docs/i915-sriov.md): why host and guest versions differ, host-driver recovery, acceptance modes.
-- [Maintenance coordination](docs/maintenance-coordination.md): the shared lock, drain recovery, node retirement, recovering a failed run, the Proxmox CSI bootstrap.
-- [Proxmox CSI storage](docs/proxmox-csi-storage.md): the manual storage, pool and token setup.
+- [Maintenance coordination](docs/maintenance-coordination.md): the shared lock, drain recovery, node retirement, recovering a failed run, the retired Proxmox CSI topology.
+- [Proxmox CSI storage](docs/proxmox-csi-storage.md): the retired storage, pool and token setup. Never run it.
 - [Maintenance execution exclusion](docs/maintenance-execution.md): the per-runner execution mutex in the lock helper.
 - [Runner qualification, 2026-09-21](docs/maintenance-runner-qualification-2026-09-21.md): the record for the maintenance runner.
 - [Supervised executor](docs/maintenance-executor.md) and its [qualification](docs/maintenance-executor-qualification-2026-09-30.md): historical, the executor is retired.

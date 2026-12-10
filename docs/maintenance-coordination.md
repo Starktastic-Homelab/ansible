@@ -82,8 +82,8 @@ the normal Kubernetes scheduling defaults; this mechanism does not restore
 operator cordons after object deletion. Removed inventory nodes need no recovery.
 If the sender's dispatch fails after apply/release, inspect both runs and retry
 the failed dispatch with its original payload. Do not repeat drain/apply to infer
-the original list. Integrated replacement remains subject to disposable-lab
-qualification before Proxmox CSI activation.
+the original list.
+
 
 Worker retirement is staged separately with `k3s_node_retirement_enabled: false`.
 When enabled after disposable-lab qualification, Ansible compares the current
@@ -100,7 +100,7 @@ propagated `VM.Audit` at `/vms`, propagated `Pool.Audit` at `/pool`, and `Sys.Au
 at `/access`. It checks the full ACL list and effective child permissions, then
 refuses incomplete visibility, missing/locked configs, duplicate UUIDs or drift.
 A restrictive pool override without inherited `Pool.Audit` conservatively blocks
-the check. It does not grant privileges or use the CSI runtime token. API requests
+the check. It does not grant privileges. API requests
 verify TLS by default. The homelab configuration sets
 `k3s_node_retirement_ca_path` to the public `files/proxmox-api-trust.pem` on the
 Ansible runner. This trusts the exact PVE API leaf certificate: the existing PVE
@@ -176,69 +176,21 @@ immutable runtimes, manifests and operation receipts as historical evidence; do
 not modify them in place or reuse old receipts as current writer authority.
 The generic maintenance helper and native deployment locking remain in use.
 
-### Proxmox CSI bootstrap
+### Retired Proxmox CSI topology
 
-`group_vars/all/proxmox_csi.yml` enables the native topology prerequisites for the
-[accepted shared integration plan](https://github.com/Starktastic-Homelab/apps/blob/main/docs/superpowers/plans/2026-10-03-proxmox-csi-shared-integration.md).
-The homelab configuration sets `proxmox_csi_enabled: true`; an explicit false
-override keeps the generated k3s configuration free of CSI labels.
-It does not install CSI, register NFS storage, allocate images, publish credentials,
-or migrate Jellyfin.
+Retained volumes are iSCSI LUNs from the storage VM (apps ADR 0017), reconciled by
+`storage.yml` and `roles/storage_vm`. They need no node topology labels and no
+attachment slots on the worker VMs. The iSCSI node plugin runs on the
+`node-role.kubernetes.io/worker` label that `roles/k3s_workers` sets.
 
-The nonempty `proxmox_csi_region` matches the stock driver's `clusters[].region`. Each VM's zone
-comes from the dynamic inventory's `proxmox_node`; no service or VM-to-zone map is
-maintained here. Both values must be valid Kubernetes label values. `k3s_common`
-validates them before configuring that node and writes native `node-label` options.
-Bootstrap also waits for and patches existing Node objects before installing ArgoCD,
-because registration flags do not update labels on already registered nodes.
-Workers additionally register and reconcile the stock driver's
-`csi.proxmox.sinextra.dev/max-volume-attachments: "29"` label. The unmodified
-v0.20.0 [attachment loop](https://github.com/sergelogvinov/proxmox-csi-plugin/blob/v0.20.0/pkg/csi/utils.go)
-uses only `scsi1` through `scsi29`; advertising 30 would allow an attachment that
-cannot succeed. The worker OS disk uses `virtio0` and cloud-init uses `ide2`,
-leaving those SCSI slots for CSI. Do not add other disks in that range without
-reducing the allowance. Control-plane labels remain topology-only.
-
-For the first rollout on existing workers, merging this change runs the normal
-deployment, updates the registration configuration and patches the live labels.
-The existing serial worker rollout can restart each k3s agent. After successful
-deployment, refresh the CSI node plugin Pods one at a time (ordinary Pod deletion,
-never a disk detach), waiting for the recreated plugin to become Ready and its
-`CSINode.spec.drivers[].allocatable.count` to report 29 before continuing.
-Existing application Pods and disks stay in place. A label change alone does not
-guarantee that kubelet has refreshed the advertised count. Fresh cluster rebuilds
-receive the label before the plugin is first registered and need no extra step.
-
-The matching Apps capacity alerts use this 29-slot budget. Activate them only
-after both live counts have been verified. Two workers provide 58 total slots;
-they cannot accommodate more than 29 volumes on one surviving worker. Alerts
-provide advance notice, not automatic worker creation. The worker count stays
-under Terraform's existing policy.
-
-Changing these labels updates the k3s configuration and can restart existing k3s services.
-Disabling the integration later does not
-uninstall CSI or remove existing Kubernetes labels; it is not a rollback procedure.
-
-The stock v0.20.0 [node image](https://github.com/sergelogvinov/proxmox-csi-plugin/blob/v0.20.0/Dockerfile)
-already carries mount, filesystem check/format/resize and device tools. No additional
-guest filesystem package installation or driver wrapper is added here. The qualified
-Debian guests supply the kernel/device support; the integrated deployment still needs
-its synthetic-volume qualification before production use.
-
-Replacement-ordering review: Terraform's locked `destroy` path completes all destroys
-before applying the new VMs. Ansible is dispatched only after a successful changed
-apply. Packer guests do not install k3s; this playbook starts it afterwards. The existing
-worker install guard only checks whether the k3s binary exists. A fresh control plane
-with surviving old workers is therefore **not qualified for CSI activation**: this
-PR adds neither fencing nor a safe partial-datastore-replacement workflow. The full
-rebuild lab does not prove that scenario safe. Retain the existing maintenance lock
-and the verified Node-retirement/full-cohort replacement safeguards.
-
-Before activation, the remaining shared scope is: a dedicated NAS export and Proxmox
-NFS registration, an external reserved image-owner ID, scoped API permissions and
-recoverable credentials, the stock Apps controller, safe replacement ordering, and
-PVC-first resize reconciliation. Apps remains the sole per-volume inventory. No
-production choices or resources are inferred from the disposable lab.
+History. Until ansible#373 (Task 5.2a, merged 2026-12-04), `group_vars/all/proxmox_csi.yml`
+wrote region and zone `node-label` options into each node's k3s config, and a bootstrap
+task patched the same labels on existing Nodes. Workers also carried the Proxmox CSI
+driver's 29-slot attachment budget. k3s kept the labels after #373, so they were removed
+by hand on 2026-12-04/05, together with the `failure-domain.beta` pair that the
+cloud-node controller copies back otherwise. Apps removed the Proxmox CSI driver in
+apps#1851 (Task 5.1), and Task 5.4 deleted its Proxmox pool, role, user, token and ACLs on
+2026-12-06.
 
 Offline regression check (Ansible and PyYAML installed):
 
@@ -246,6 +198,7 @@ Offline regression check (Ansible and PyYAML installed):
 python3 scripts/tests/test_proxmox_csi_bootstrap.py
 ```
 
-It renders with Ansible's own templating engine, checks exact disabled master/worker
-configuration bytes, inventory-specific new/existing Node labels, and rejects empty,
-malformed or overlong topology values, and checks bootstrap tag selection. It never connects to a host or Kubernetes API.
+It renders the k3s node config with Ansible's own templating engine, checks the exact
+master and worker bytes, checks that no `node-label` comes back even with a stray
+`proxmox_csi_enabled`, and that the node-retirement settings live in
+`group_vars/all/k3s_node_retirement.yml`. It never connects to a host or Kubernetes API.

@@ -52,7 +52,8 @@ Playbook runs need the real vault, SSH key and `PROXMOX_*` env; the inventory qu
   which change nothing but connect to live hosts with the vault and SSH key; `ansible-vault`; `gh workflow
   run`; merging PRs; `kubectl`/`helm` against the cluster; `scripts/maintenance_lock.py` acquire/release;
   `scripts/maintenance_lock_op.sh` hold/release.
-- `proxmox-csi-storage.yml` runs only from the maintenance runner under an existing lock, never from here.
+- Never run `proxmox-csi-storage.yml`. Task 5.4 deleted the Proxmox CSI pool, role, user, token and ACLs
+  on 2026-12-06, and a run would recreate them (`docs/proxmox-csi-storage.md`).
 
 ## Before calling a change done
 
@@ -67,11 +68,13 @@ A new guest image (replaced VMs) uses `current-stack` mode instead, plus the Ope
 - kube-vip manifests stay out of the k3s auto-deploy dir, or the addon controller revokes their RBAC.
   The long leader-election timings are deliberate (etcd disk stalls; see the role defaults comments).
 - i915 handlers keep "Reboot host" last and use `shutdown -r +1` because the runner lives on that host.
-- Node retirement is enabled: one host at a time, skipped in check mode. Drain recovery uncordons only
-  nodes in both the dispatch payload and the inventory, after all are Ready (`k3s.yml`).
-- CSI: 29 attachment slots per worker; OS disks stay on virtio0/ide2, never scsi1-29
-  (`group_vars/all/proxmox_csi.yml`, `docs/maintenance-coordination.md` "Proxmox CSI bootstrap"). Changing the budget means changing
-  apps' capacity alert too. The TLS anchor `files/proxmox-api-trust.pem` expires 2027-06-14.
+- Node retirement is enabled (`group_vars/all/k3s_node_retirement.yml`): one host at a time, skipped in check mode.
+  Drain recovery uncordons only nodes in both the dispatch payload and the inventory, after all are Ready
+  (`k3s.yml`). The TLS anchor `files/proxmox-api-trust.pem` expires 2027-06-14.
+- Retained volumes are iSCSI LUNs from the storage VM (ADR 0017 in apps; `storage.yml`, `roles/storage_vm`). The
+  Proxmox CSI topology labels and slot budget are gone (ansible#373). The iSCSI node plugin runs on the
+  `node-role.kubernetes.io/worker` label from `roles/k3s_workers` (`docs/maintenance-coordination.md`
+  "Retired Proxmox CSI topology").
 - Maintenance lock (`docs/maintenance-coordination.md` "External maintenance coordination"): failed runs keep it; never remove one for being old.
   Releasing a failed run's lock: `docs/maintenance-lock-release.md`.
 - apps owns ArgoCD's notifications ConfigMap/Secret (`create: false`, `bootstrap_cluster/tasks/argocd.yml`).
@@ -100,8 +103,7 @@ Changing a contract means changing both sides together; see `../CLAUDE.md`.
   (`infrastructure/configs/templates/argocd/servicemonitor-chart-metrics.yaml`) and alerts on them
   (`services/operations/kube-prometheus-stack/manifests/custom-rules.yaml`).
 - → apps: `roles/bootstrap_cluster/tasks/{argocd,main,restore-certs}.yml`, worker labels in
-  `roles/k3s_workers/tasks/main.yml`, CSI topology in `group_vars/all/proxmox_csi.yml`, NFS in
-  `group_vars/all/vars.yml`.
+  `roles/k3s_workers/tasks/main.yml`, NFS in `group_vars/all/vars.yml`.
 
 ## Git
 

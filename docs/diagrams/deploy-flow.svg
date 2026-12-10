@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="878" viewBox="0 0 1100 878" role="img" aria-labelledby="t d">
   <title id="t">Deploy flow: one run of deploy.yml, from trigger to hand-off</title>
-  <desc id="d">Three triggers start deploy.yml: the repository_dispatch event infrastructure-changed from terraform, which carries the drained_nodes list; a push to main; and a manual workflow_dispatch. Job provision runs on the self-hosted runner. It acquires the maintenance lock, verifies it, runs k3s.yml, releases the lock only after success, and uploads the encrypted kubeconfig as the artifact kubeconfig-handoff. k3s.yml has eight plays: wait for SSH availability on all nodes (all_k3s); initialize k3s cluster (masters[0], role k3s_init); harvest cluster token and VIP check (masters[0]); join additional masters (masters[1:], role k3s_masters); retire verified replaced worker Nodes (workers, role k3s_node_retirement); join workers (workers, role k3s_workers); recover nodes drained by Terraform (localhost); bootstrap cluster (localhost, role bootstrap_cluster). Job handoff runs on a GitHub-hosted runner, decrypts the artifact and writes the organization secret KUBECONFIG_RAW for terraform and apps. Play 8 in order: CSI topology labels, a second CoreDNS replica, the Sealed Secrets key, TLS certificates restored from the NFS backup, the pinned helm-diff plugin, Argo CD from its Helm chart, and the root app cluster-bootstrap that points Argo CD at the apps repository.</desc>
+  <desc id="d">Three triggers start deploy.yml: the repository_dispatch event infrastructure-changed from terraform, which carries the drained_nodes list; a push to main; and a manual workflow_dispatch. Job provision runs on the self-hosted runner. It acquires the maintenance lock, verifies it, runs k3s.yml, releases the lock only after success, and uploads the encrypted kubeconfig as the artifact kubeconfig-handoff. k3s.yml has eight plays: wait for SSH availability on all nodes (all_k3s); initialize k3s cluster (masters[0], role k3s_init); harvest cluster token and VIP check (masters[0]); join additional masters (masters[1:], role k3s_masters); retire verified replaced worker Nodes (workers, role k3s_node_retirement); join workers (workers, role k3s_workers); recover nodes drained by Terraform (localhost); bootstrap cluster (localhost, role bootstrap_cluster). Job handoff runs on a GitHub-hosted runner, decrypts the artifact and writes the organization secret KUBECONFIG_RAW for terraform and apps. Play 8 in order: a second CoreDNS replica, the Sealed Secrets key, TLS certificates restored from the NFS backup, the pinned helm-diff plugin, Argo CD from its Helm chart, and the root app cluster-bootstrap that points Argo CD at the apps repository.</desc>
   <defs>
     <radialGradient id="ga"><stop offset="0" stop-color="#3B82F6" stop-opacity=".55"/><stop offset="1" stop-color="#3B82F6" stop-opacity="0"/></radialGradient>
     <radialGradient id="gb"><stop offset="0" stop-color="#6366F1" stop-opacity=".45"/><stop offset="1" stop-color="#6366F1" stop-opacity="0"/></radialGradient>
@@ -213,43 +213,38 @@
   <rect class="card" x="566" y="712" width="226" height="50" rx="12"/><rect class="rim" x="566.5" y="712.5" width="225" height="49" rx="11.5"/>
   <rect class="card" x="826" y="712" width="226" height="50" rx="12"/><rect class="rim" x="826.5" y="712.5" width="225" height="49" rx="11.5"/>
   <rect class="card" x="46" y="786" width="226" height="50" rx="12"/><rect class="rim" x="46.5" y="786.5" width="225" height="49" rx="11.5"/>
-  <rect class="card" x="306" y="786" width="226" height="50" rx="12"/><rect class="rim" x="306.5" y="786.5" width="225" height="49" rx="11.5"/>
-  <rect class="card" x="566" y="786" width="226" height="50" rx="12"/><rect class="lit" x="566.5" y="786.5" width="225" height="49" rx="11.5"/>
-  <rect class="card" x="826" y="786" width="226" height="50" rx="12"/><rect class="rim" x="826.5" y="786.5" width="225" height="49" rx="11.5"/>
+  <rect class="card" x="306" y="786" width="226" height="50" rx="12"/><rect class="lit" x="306.5" y="786.5" width="225" height="49" rx="11.5"/>
+  <rect class="card" x="566" y="786" width="226" height="50" rx="12"/><rect class="rim" x="566.5" y="786.5" width="225" height="49" rx="11.5"/>
   <g class="acc" font-size="13.5" font-weight="800">
     <text x="60" y="733">1</text>
     <text x="320" y="733">2</text>
     <text x="580" y="733">3</text>
     <text x="840" y="733">4</text>
     <text x="60" y="807">5</text>
-    <text x="320" y="807">6</text>
   </g>
   <g class="t1" font-size="13.5" font-weight="700">
-    <text x="78" y="733">CSI topology labels</text>
-    <text x="338" y="733">CoreDNS</text>
-    <text x="598" y="733">Sealed Secrets key</text>
-    <text x="858" y="733">TLS certificates</text>
-    <text x="78" y="807">helm-diff</text>
-    <text x="338" y="807">Argo CD</text>
-    <text class="mono" x="580" y="807">cluster-bootstrap</text>
-    <text x="870" y="807">apps</text>
+    <text x="78" y="733">CoreDNS</text>
+    <text x="338" y="733">Sealed Secrets key</text>
+    <text x="598" y="733">TLS certificates</text>
+    <text x="858" y="733">helm-diff</text>
+    <text x="78" y="807">Argo CD</text>
+    <text class="mono" x="320" y="807">cluster-bootstrap</text>
+    <text x="610" y="807">apps</text>
   </g>
   <g class="t2" font-size="12.5">
-    <text x="78" y="751">patched onto every node</text>
-    <text x="338" y="751">scaled to two replicas</text>
-    <text x="598" y="751">seeded before Argo CD starts</text>
-    <text x="858" y="751">restored from the NFS backup</text>
-    <text x="78" y="825">plugin kept at its pin</text>
-    <text x="338" y="825">Helm chart, Authentik OIDC</text>
-    <text x="580" y="825">root app, path bootstrap/</text>
-    <text x="870" y="825">Argo CD pulls main</text>
+    <text x="78" y="751">scaled to two replicas</text>
+    <text x="338" y="751">seeded before Argo CD starts</text>
+    <text x="598" y="751">restored from the NFS backup</text>
+    <text x="858" y="751">plugin kept at its pin</text>
+    <text x="78" y="825">Helm chart, Authentik OIDC</text>
+    <text x="320" y="825">root app, path bootstrap/</text>
+    <text x="610" y="825">Argo CD pulls main</text>
   </g>
-  <use href="#i-argocd" x="836" y="798" width="26" height="26"/>
+  <use href="#i-argocd" x="576" y="798" width="26" height="26"/>
   <path class="wire" d="M274 737H296"/><path class="wirehead" d="M305 737l-8 -4.5v9.0z"/>
   <path class="wire" d="M534 737H556"/><path class="wirehead" d="M565 737l-8 -4.5v9.0z"/>
   <path class="wire" d="M794 737H816"/><path class="wirehead" d="M825 737l-8 -4.5v9.0z"/>
   <path class="wire" d="M939 764V770Q939 774 935 774H163Q159 774 159 777"/><path class="wirehead" d="M159 785l-4.5 -8h9.0z"/>
-  <path class="wire" d="M274 811H296"/><path class="wirehead" d="M305 811l-8 -4.5v9.0z"/>
+  <path class="edge" d="M274 811H296"/><path class="flow" d="M274 811H296"/><path class="head" d="M305 811l-10 -5.5v11.0z"/>
   <path class="edge" d="M534 811H556"/><path class="flow" d="M534 811H556"/><path class="head" d="M565 811l-10 -5.5v11.0z"/>
-  <path class="edge" d="M794 811H816"/><path class="flow" d="M794 811H816"/><path class="head" d="M825 811l-10 -5.5v11.0z"/>
 </svg>

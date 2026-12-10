@@ -9,7 +9,6 @@ Operator scripts for cluster access and disaster recovery.
 | `i915_acceptance.py`      | Validate nonsecret runtime/boot/probe evidence. Distinguishes current-stack diagnostics from post-reboot acceptance; never installs or reboots. |
 | `i915_gpu_probe.sh`       | Run bounded synthetic H.264, HEVC, HDR VA-API and OpenCL tone-mapping paths as a nonroot diagnostic workload, requiring real encoded frames. |
 | `maintenance_lock_op.sh`  | Verify, hold or release a lock a failed CI run left on VM300, without printing its nonce. Run as root from a staged copy; see `docs/maintenance-lock-release.md`. Tests in `tests/`. |
-| `storage_cutover_kubeconfig.py` | Write the scoped storage-cutover ServiceAccount kubeconfig for the ADR 0017 migration tool on VM300; `deploy.yml` runs it in its own job after every deploy. Migration-only (Task 5.9 removes it). Tests in `tests/`. |
 | `backup-secrets.sh`       | Bundle the git-ignored crown-jewel secrets, encrypt with an age passphrase, write a timestamped archive to the NAS, prune to the newest N. |
 | `restore-secrets.sh`      | Decrypt and extract a secrets archive into a staging dir (never in-place).                                                                 |
 | `backup-secrets.manifest` | Paths (never contents) that `backup-secrets.sh` backs up.                                                                                  |

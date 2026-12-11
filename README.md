@@ -21,7 +21,8 @@ has encoded video on the new driver.
 </p>
 
 Terraform's apply sends the `repository_dispatch` event `infrastructure-changed` when it has changed the
-VMs, and `deploy.yml` answers it. A push to `main` or a manual run starts the same deploy. What leaves
+VMs, and `deploy.yml` answers it. A push to `main` that changes more than Markdown files and `docs/`,
+or a manual run, starts the same deploy. What leaves
 is a cluster running Argo CD with the root app `cluster-bootstrap` on the
 [apps](https://github.com/Starktastic-Homelab/apps) repository, and the kubeconfig as the organization
 secret `KUBECONFIG_RAW` for terraform and apps. The

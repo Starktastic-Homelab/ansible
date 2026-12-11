@@ -39,4 +39,13 @@ class DeployLockTests(unittest.TestCase):
             self.assertEqual(run(release).returncode,0)
             self.assertFalse((lock/'operation.json').exists())
 
+class DeployTriggerTests(unittest.TestCase):
+    def test_docs_only_push_deploys_nothing_and_pull_requests_still_validate_docs(self):
+        on=lambda name:yaml.safe_load((ROOT/'.github/workflows'/name).read_text())[True]
+        ignored=on('deploy.yml')['push']['paths-ignore']
+        for path in ('**/*.md','docs/**'):self.assertIn(path,ignored)
+        # Only docs: never a pattern that matches a playbook, role, inventory or script.
+        for path in ('k3s.yml','roles/k3s_common/**','inventory/**','scripts/**','**'):self.assertNotIn(path,ignored)
+        for path in ('**/*.md','docs/**'):self.assertNotIn(path,on('validate.yml')['pull_request'].get('paths-ignore',[]))
+
 if __name__=='__main__':unittest.main()

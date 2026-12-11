@@ -10,7 +10,9 @@ on:
     branches:
       - main
     paths-ignore:
-      - 'README.md'
+      # Docs-only pushes deploy nothing. validate.yml still tests docs changes on pull requests.
+      - '**/*.md'
+      - 'docs/**'
       - 'renovate.json'
       - 'group_vars/proxmox_hosts/**'
       - 'roles/ser2net/**'

@@ -225,7 +225,8 @@ proxmox_backup_truenas_expected:
     # The Pi workstation's backup (proxmox_backup_nfs_sources): it writes, pve only reads.
     - match: { path: /mnt/main/homelab-ws }
       count: 2
-    - match: { path: /mnt/main/homelab-ws, networks: [10.9.9.200/32] }
+    # 10.9.9.12 is the Pi's DHCP reservation (OPNsense Dnsmasq host homelab-ws), outside the .100-.254 pool.
+    - match: { path: /mnt/main/homelab-ws, networks: [10.9.9.12/32] }
       fields:
         ro: false
         hosts: []

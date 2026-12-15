@@ -89,7 +89,7 @@ def truenas_live():
              'mapall_user': 'media', 'mapall_group': 'media', 'security': [], 'enabled': True}
     shares = [dict(share, networks=['10.9.8.0/24'], ro=False), dict(share, networks=['10.9.9.20/32'], ro=True),
               {'path': '/mnt/apps/k3s-block', 'networks': ['10.9.9.20/32'], 'ro': False, 'enabled': True},
-              dict(share, path='/mnt/main/homelab-ws', networks=['10.9.9.200/32'], ro=False, mapall_user='homelab-ws',
+              dict(share, path='/mnt/main/homelab-ws', networks=['10.9.9.12/32'], ro=False, mapall_user='homelab-ws',
                    mapall_group='homelab-ws'),
               dict(share, path='/mnt/main/homelab-ws', networks=['10.9.9.20/32'], ro=True, mapall_user='homelab-ws',
                    mapall_group='homelab-ws')]

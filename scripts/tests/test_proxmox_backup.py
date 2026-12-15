@@ -602,8 +602,10 @@ class ResticTests(unittest.TestCase):
         # The Pi workstation's restic repository (main/homelab-ws, 2026-12-15): pve carries it off-site.
         pi = {'share': '10.9.9.30:/mnt/main/homelab-ws', 'mount': 'homelab-ws', 'marker': 'config'}
         self.assertEqual(rendered['nfs_sources'], [share, pi])
-        self.assertIn({'glob': '/srv/backup-src/homelab-ws/snapshots/*', 'max_age_h': 26, 'min_count': 1},
+        # The Pi touches last-ok only after a clean backup, prune and check; a new snapshot alone proves less.
+        self.assertIn({'glob': '/srv/backup-src/homelab-ws/last-ok', 'max_age_h': 25, 'min_count': 1},
                       rendered['dump_rules'])
+        self.assertFalse([r for r in rendered['dump_rules'] if 'homelab-ws/snapshots' in r['glob']])
         self.assertIn({'glob': '/srv/backup-src/immich/backups/immich-db-backup-*.sql.gz', 'max_age_h': 26, 'min_count': 1},
                       rendered['dump_rules'])
         self.assertEqual(json.loads(render('sources.json.j2', proxmox_backup_nfs_sources=[]))['nfs_sources'], [])

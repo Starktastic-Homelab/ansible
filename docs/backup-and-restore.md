@@ -128,8 +128,8 @@ the off-site-only DR known gaps.
   - a failed git mirror
   - a Terraform state that won't list, download or parse; its last good copy stays and still uploads
   - an Immich share that won't mount or lacks `upload/.immich`
-  - a `homelab-ws` share that won't mount or lacks `config`, or whose newest file in `snapshots/` is older than
-    26 h (the Pi's nightly backup stopped)
+  - a `homelab-ws` share that won't mount or lacks `config`, or whose `last-ok` is older than 25 h: the Pi
+    touches it only after a run whose backup, prune and `check --read-data-subset 5%` all succeeded
   - restic exit 3: the snapshot was written without the files it couldn't read
   - a failed off-site copy of a `retained` path, or a local repository that won't list (when the copy is on)
 - **Flags in `health` (when the local repository is on):** every inventory id (apps `main` from the `/usbbk/git`
@@ -452,8 +452,14 @@ one from `--host storage-01 --tag retained` (**Retained: one volume from off-sit
 The Pi's own repository needs its password, which only the Pi and Ben's Keychain hold. Logs of a nightly run:
 `journalctl _SYSTEMD_USER_UNIT=homelab-ws-backup.service` on the Pi (`journalctl --user` finds no files there).
 
-- **Files, TrueNAS intact:** on the Pi (or a rebuilt one with the password back in
-  `~/.config/restic/homelab-ws.pass` and the fstab line for `/mnt/homelab-ws-backup`):
+- **Files, TrueNAS intact:** on the Pi, or a rebuilt one with the password back in
+  `~/.config/restic/homelab-ws.pass`, `restic` and `nfs-common` installed, and this line in `/etc/fstab`
+  (then `mkdir /mnt/homelab-ws-backup`, `systemctl daemon-reload`, `systemctl restart remote-fs.target`). Share 15
+  admits only `10.9.9.200`: give the new Pi that address, or restore from pve's copy as below.
+
+  ```text
+  10.9.9.30:/mnt/main/homelab-ws /mnt/homelab-ws-backup nfs nfsvers=4.1,soft,timeo=150,retrans=3,_netdev,x-systemd.automount,x-systemd.mount-timeout=30,x-systemd.idle-timeout=600 0 0
+  ```
 
   ```bash
   export RESTIC_REPOSITORY=/mnt/homelab-ws-backup RESTIC_PASSWORD_FILE=~/.config/restic/homelab-ws.pass
@@ -532,7 +538,8 @@ drop both entries carrying the drill key's comment, keep both `pve-restic` entri
 4. Rebuild in order: TrueNAS from the key kit's config, then `pve` from `/etc` in tag `daily` and this repo, then
    the cluster from git (the mirrors are in tag `daily` under `/usbbk/git`), the storage VM's retained disk from tag
    `daily` (the regen disk has no off-site copy, see **Re-initialise an excluded image**; once the storage-01 copy is
-   on, also volume by volume from `--host storage-01 --tag retained`), Immich from tag `nfs`, and
+   on, also volume by volume from `--host storage-01 --tag retained`), Immich and the Pi's
+   repository (**homelab-ws (the Pi)**) from tag `nfs`, and
    the Terraform state from tag `daily` (see **Terraform state**); the VM300 dump in tag `vzdump` is only for Garage
    itself.
 

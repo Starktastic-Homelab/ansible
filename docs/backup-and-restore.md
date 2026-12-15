@@ -11,6 +11,8 @@ a step says otherwise; storage-01 steps run as root on the storage VM (from `pve
 flowchart LR
     TN["TrueNAS<br/>apps/k3s-block, apps/pv"] -->|"snapshots + push replication<br/>(raw, still encrypted)"| USB["usbbk (portable SSD on pve)<br/>usbbk/tn/k3s-block, usbbk/tn/pv"]
     IM["TrueNAS main/immich"] -->|"read-only NFS"| PVE
+    WS["homelab-ws (Pi)<br/>restic 02:30"] -->|"NFS"| HW["TrueNAS main/homelab-ws<br/>restic repository"]
+    HW -->|"read-only NFS"| PVE
     VZ["vzdump VM100 + VM300"] --> USB
     GA["Garage on VM300<br/>bucket terraform-state"] -->|"S3, read-only key"| PVE
     USB --> PVE["homelab-backup<br/>(restic on pve)"]
@@ -25,6 +27,10 @@ flowchart LR
   vzdump writes VM100 and VM300 to `usbbk-vz` (`/usbbk/vz/dump`, uncompressed `.vma`).
 - **Immich:** its originals are not on `usbbk`. Local history is the TrueNAS snapshots of `main/immich`; the
   off-site copy is restic reading the share live over a read-only NFS mount (originals are write-once).
+- **Workstation `homelab-ws` (the Pi):** a user timer runs restic on the Pi at 02:30 into its own repository on
+  TrueNAS `main/homelab-ws` (NFS share 15, read-write for `10.9.9.200/32` only). The 04:30 run reads that
+  repository over share 16 (read-only for pve) and uploads it in the `nfs` snapshot. It stays encrypted with the
+  Pi's password (`~/.config/restic/homelab-ws.pass` on the Pi, copy in Ben's Keychain), which pve never holds.
 - **Off-site copy (24 h RPO):** `/usr/local/sbin/homelab-backup backup` refuses a replica older than 8 h, mounts
   the newest `auto-*` snapshot of each replica read-only under `/srv/backup-src/`, mirrors the five repos into
   `/usbbk/git`, copies every `*.tfstate` object from Garage on VM300 into
@@ -34,7 +40,7 @@ flowchart LR
 |---|---|
 | `daily` | `/srv/backup-src/{k3s-block,pv}`, `/srv/backup-src/tfstate` (both Terraform states, from Garage with `garage.curlrc`), `/etc` (including `/etc/pve`), `/usbbk/git`, `/root`; minus `/etc/homelab-backup` and the excludes in `/etc/homelab-backup.d/excludes.txt` (the storage VM's regen disk `images/9998/vm-9998-disk-1.raw`, see **Re-initialise an excluded image**; Immich `thumbs/` and `encoded-video/`; `/etc/homelab-dispatch`, the workflow dispatch token, restorable from the vault) |
 | `vzdump` | the newest `vzdump-qemu-300-*.vma` (Garage itself; the Terraform state's weekly fallback). The VM100 dump stays local. |
-| `nfs` | `/srv/backup-src/immich`, uploaded last so a broken share can't hold back the others |
+| `nfs` | `/srv/backup-src/immich` and `/srv/backup-src/homelab-ws` (the Pi's restic repository), uploaded last so a broken share can't hold back the others |
 
 - **Deletion protection:** Storage Box automatic snapshots, weekly, managed only from the Hetzner Console.
 - **Retained volumes (ADR 0017 in apps):** LVs on the storage VM's two data disks in `k3s-block`.
@@ -52,6 +58,7 @@ flowchart LR
 | What | When |
 |---|---|
 | pg-backup, Immich DB dump | 02:00 daily |
+| `homelab-ws-backup.timer` on the Pi (user `benf`) | 02:30 daily, up to 5 min late |
 | cert-backup | 03:00 daily |
 | TrueNAS snapshots: apps / `main/immich` | :30 / :45 of 03, 09, 15, 21 |
 | TrueNAS snapshot `main/media` (local only) | 04:00 daily |
@@ -73,6 +80,7 @@ flowchart LR
 | `usbbk/tn` replicas | 2 weeks (TrueNAS replication, custom) |
 | TrueNAS apps snapshots / `main/immich` / `main/media` | 1 week / 2 weeks / 1 week |
 | vzdump on `usbbk-vz` | keep-last 3 |
+| Pi repository on `main/homelab-ws` (the Pi prunes it nightly) | `--tag nightly --keep-daily 14 --keep-weekly 8 --keep-monthly 12` |
 | local repository `/usbbk/rest/storage-01/retained` (when enabled) | `--host storage-01 --group-by host,paths --keep-within 14d`, both `retained` and `regen` |
 | off-site `--host storage-01 --tag retained` (when the copy is on) | `--group-by host,paths --keep-daily 14 --keep-weekly 8 --keep-monthly 12` |
 
@@ -100,6 +108,9 @@ read-only through the VM100 guest agent and fails if it differs from `proxmox_ba
   of 03, 09, 15, 21, 2 weeks; all every day, 00:00-23:59
 - exactly two NFS shares on `/mnt/main/immich`, both enabled, `mapall media:media`, no `maproot`, no host list and
   default security: read-write for `10.9.8.0/24`, read-only for `10.9.9.20/32` (`pve`)
+- exactly two NFS shares on `/mnt/main/homelab-ws`, both enabled, `mapall homelab-ws:homelab-ws` (TrueNAS user
+  uid 3001, no login), no `maproot`, no host list and default security: read-write for `10.9.9.200/32`
+  (`homelab-ws`), read-only for `10.9.9.20/32` (`pve`)
 - NFS `bindip` includes `10.9.8.30` and `10.9.9.30`
 
 Make TrueNAS changes by hand in its UI, then update `proxmox_backup_truenas_expected`. A rebuilt TrueNAS gets them
@@ -117,6 +128,8 @@ the off-site-only DR known gaps.
   - a failed git mirror
   - a Terraform state that won't list, download or parse; its last good copy stays and still uploads
   - an Immich share that won't mount or lacks `upload/.immich`
+  - a `homelab-ws` share that won't mount or lacks `config`, or whose newest file in `snapshots/` is older than
+    26 h (the Pi's nightly backup stopped)
   - restic exit 3: the snapshot was written without the files it couldn't read
   - a failed off-site copy of a `retained` path, or a local repository that won't list (when the copy is on)
 - **Flags in `health` (when the local repository is on):** every inventory id (apps `main` from the `/usbbk/git`
@@ -433,6 +446,27 @@ one from `--host storage-01 --tag retained` (**Retained: one volume from off-sit
 
   The Immich database comes from `backups/immich-db-backup-*.sql.gz` in the same snapshot, or from the
   `immich-postgres` LV on the retained disk in tag `daily`.
+
+### homelab-ws (the Pi)
+
+The Pi's own repository needs its password, which only the Pi and Ben's Keychain hold. Logs of a nightly run:
+`journalctl _SYSTEMD_USER_UNIT=homelab-ws-backup.service` on the Pi (`journalctl --user` finds no files there).
+
+- **Files, TrueNAS intact:** on the Pi (or a rebuilt one with the password back in
+  `~/.config/restic/homelab-ws.pass` and the fstab line for `/mnt/homelab-ws-backup`):
+
+  ```bash
+  export RESTIC_REPOSITORY=/mnt/homelab-ws-backup RESTIC_PASSWORD_FILE=~/.config/restic/homelab-ws.pass
+  restic snapshots
+  restic restore latest --include /home/benf/.ssh --target /tmp/restore   # or --target / for a whole rebuild
+  ```
+
+- **TrueNAS lost:** restore the repository from tag `nfs` on pve, copy it to the Pi, then open it there as above
+  with `RESTIC_REPOSITORY` set to the copy:
+
+  ```bash
+  R restore <snapshot-id>:/srv/backup-src/homelab-ws --target /usbbk/restore/homelab-ws
+  ```
 
 ### First upload of a large repository
 

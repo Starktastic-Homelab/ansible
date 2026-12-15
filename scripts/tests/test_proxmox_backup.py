@@ -88,7 +88,11 @@ def truenas_live():
     share = {'path': '/mnt/main/immich', 'hosts': [], 'maproot_user': None, 'maproot_group': None,
              'mapall_user': 'media', 'mapall_group': 'media', 'security': [], 'enabled': True}
     shares = [dict(share, networks=['10.9.8.0/24'], ro=False), dict(share, networks=['10.9.9.20/32'], ro=True),
-              {'path': '/mnt/apps/k3s-block', 'networks': ['10.9.9.20/32'], 'ro': False, 'enabled': True}]
+              {'path': '/mnt/apps/k3s-block', 'networks': ['10.9.9.20/32'], 'ro': False, 'enabled': True},
+              dict(share, path='/mnt/main/homelab-ws', networks=['10.9.9.200/32'], ro=False, mapall_user='homelab-ws',
+                   mapall_group='homelab-ws'),
+              dict(share, path='/mnt/main/homelab-ws', networks=['10.9.9.20/32'], ro=True, mapall_user='homelab-ws',
+                   mapall_group='homelab-ws')]
     return {'replication.query': [replication], 'pool.snapshottask.query': snapshots, 'sharing.nfs.query': shares,
             'nfs.config': {'bindip': ['10.9.8.30', '10.9.9.30'], 'protocols': ['NFSV3', 'NFSV4']}}
 
@@ -595,7 +599,11 @@ class ResticTests(unittest.TestCase):
     def test_nfs_shares_upload_last_in_their_own_snapshot_and_a_broken_share_blocks_nothing(self):
         share = {'share': '10.9.9.30:/mnt/main/immich', 'mount': 'immich', 'marker': 'upload/.immich'}
         rendered = json.loads(render('sources.json.j2'))  # Immich has lived in main/immich since 2026-11-06
-        self.assertEqual(rendered['nfs_sources'], [share])
+        # The Pi workstation's restic repository (main/homelab-ws, 2026-12-15): pve carries it off-site.
+        pi = {'share': '10.9.9.30:/mnt/main/homelab-ws', 'mount': 'homelab-ws', 'marker': 'config'}
+        self.assertEqual(rendered['nfs_sources'], [share, pi])
+        self.assertIn({'glob': '/srv/backup-src/homelab-ws/snapshots/*', 'max_age_h': 26, 'min_count': 1},
+                      rendered['dump_rules'])
         self.assertIn({'glob': '/srv/backup-src/immich/backups/immich-db-backup-*.sql.gz', 'max_age_h': 26, 'min_count': 1},
                       rendered['dump_rules'])
         self.assertEqual(json.loads(render('sources.json.j2', proxmox_backup_nfs_sources=[]))['nfs_sources'], [])
@@ -1126,6 +1134,14 @@ class HostSettingsTests(unittest.TestCase):
 
     def test_truenas_check_passes_on_the_live_settings(self):
         self.assertEqual(self.truenas_drift(guest_reads(truenas_live())), [])
+
+    def test_truenas_homelab_ws_share_turned_rw_or_widened_is_drift(self):
+        live = truenas_live()
+        live['sharing.nfs.query'][4]['ro'] = False
+        live['sharing.nfs.query'].append(dict(live['sharing.nfs.query'][3], networks=['10.9.9.0/24']))
+        self.assertEqual(self.truenas_drift(guest_reads(live)), [
+            'sharing.nfs.query path=/mnt/main/homelab-ws: expected 2 matching, found 3',
+            "sharing.nfs.query path=/mnt/main/homelab-ws networks=['10.9.9.20/32']: ro expected True, actual False"])
 
     def test_truenas_drift_names_object_field_expected_and_actual(self):
         live = truenas_live()

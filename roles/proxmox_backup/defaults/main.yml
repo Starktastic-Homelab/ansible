@@ -37,6 +37,9 @@ proxmox_backup_sources:
 proxmox_backup_nfs_sources:
   # TrueNAS dataset main/immich, exported read-only to pve (NFS share 14) on the storage network.
   - { share: "10.9.9.30:/mnt/main/immich", mount: immich, marker: upload/.immich }
+  # TrueNAS dataset main/homelab-ws: the restic repository the Pi workstation writes nightly at 02:30 (NFS share 15);
+  # pve reads it read-only (share 16) and carries it off-site. It is encrypted with the Pi's own password.
+  - { share: "10.9.9.30:/mnt/main/homelab-ws", mount: homelab-ws, marker: config }
 
 # Regenerable data; everything else in the sources goes off-site.
 proxmox_backup_excludes:
@@ -59,6 +62,8 @@ proxmox_backup_dump_rules:
   - { glob: "{{ proxmox_backup_vzdump_glob }}", max_age_h: 192, min_count: 1 }
   # Weekly TrueNAS (VM100) boot-disk dump: stays local (the key kit holds its config), but must keep arriving.
   - { glob: /usbbk/vz/dump/vzdump-qemu-100-*.vma, max_age_h: 192, min_count: 1 }
+  # The Pi's restic writes one file per snapshot: none new for a day means its nightly backup stopped.
+  - { glob: /srv/backup-src/homelab-ws/snapshots/*, max_age_h: 26, min_count: 1 }
 
 # Every *.tfstate object in Garage on VM300, fetched before each daily upload with the read-only key in
 # /etc/homelab-backup/garage.curlrc. Read live 2026-12-10: [s3_api] s3_region "main", port 3900, same /24 as pve.
@@ -215,6 +220,29 @@ proxmox_backup_truenas_expected:
         maproot_group: null
         mapall_user: media
         mapall_group: media
+        security: []
+        enabled: true
+    # The Pi workstation's backup (proxmox_backup_nfs_sources): it writes, pve only reads.
+    - match: { path: /mnt/main/homelab-ws }
+      count: 2
+    - match: { path: /mnt/main/homelab-ws, networks: [10.9.9.200/32] }
+      fields:
+        ro: false
+        hosts: []
+        maproot_user: null
+        maproot_group: null
+        mapall_user: homelab-ws
+        mapall_group: homelab-ws
+        security: []
+        enabled: true
+    - match: { path: /mnt/main/homelab-ws, networks: [10.9.9.20/32] }
+      fields:
+        ro: true
+        hosts: []
+        maproot_user: null
+        maproot_group: null
+        mapall_user: homelab-ws
+        mapall_group: homelab-ws
         security: []
         enabled: true
   # Each listed address must be among the bound ones.

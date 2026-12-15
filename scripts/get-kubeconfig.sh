@@ -10,8 +10,11 @@ LOCAL_CONFIG="$HOME/.kube/config"
 
 echo "🔌 Fetching Kubeconfig from $HOST..."
 
-# 1. SSH, cat the file (sudo), replace IP, and write to a temp file
-TMP_CONFIG=$(mktemp)
+# 1. SSH, cat the file (sudo), replace IP, and write to a temp file next to the target
+# (a fresh machine has no ~/.kube; same directory keeps the mv atomic and the admin config out of /tmp)
+mkdir -p -m 700 "$(dirname "$LOCAL_CONFIG")"
+TMP_CONFIG=$(mktemp "$LOCAL_CONFIG.XXXXXX")
+trap 'rm -f "$TMP_CONFIG"' EXIT
 ssh -o StrictHostKeyChecking=accept-new -i "$KEY" "$USER@$HOST" \
   "sudo cat /etc/rancher/k3s/k3s.yaml" |
   sed "s/127.0.0.1/$HOST/g" >"$TMP_CONFIG"

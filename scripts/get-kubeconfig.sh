@@ -4,7 +4,8 @@ set -euo pipefail
 # Configuration
 USER="debian"
 HOST="10.9.9.50"
-KEY="$HOME/Developer/homelab/id_rsa"
+# id_rsa sits in the homelab root, the parent of the ansible repo, wherever that is checked out
+KEY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/id_rsa"
 LOCAL_CONFIG="$HOME/.kube/config"
 
 echo "🔌 Fetching Kubeconfig from $HOST..."

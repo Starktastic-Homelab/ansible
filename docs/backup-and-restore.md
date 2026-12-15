@@ -128,8 +128,8 @@ the off-site-only DR known gaps.
   - a failed git mirror
   - a Terraform state that won't list, download or parse; its last good copy stays and still uploads
   - an Immich share that won't mount or lacks `upload/.immich`
-  - a `homelab-ws` share that won't mount or lacks `config`, or whose `last-ok` is older than 25 h: the Pi
-    touches it only after a run whose backup, prune and `check --read-data-subset 5%` all succeeded
+  - a `homelab-ws` share that won't mount or lacks `config`, or whose `last-ok` is older than 25 h or empty: the
+    Pi writes the date into it only after a run whose backup, prune and `check --read-data-subset 5%` all succeeded
   - restic exit 3: the snapshot was written without the files it couldn't read
   - a failed off-site copy of a `retained` path, or a local repository that won't list (when the copy is on)
 - **Flags in `health` (when the local repository is on):** every inventory id (apps `main` from the `/usbbk/git`

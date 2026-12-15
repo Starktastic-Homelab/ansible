@@ -62,7 +62,7 @@ proxmox_backup_dump_rules:
   - { glob: "{{ proxmox_backup_vzdump_glob }}", max_age_h: 192, min_count: 1 }
   # Weekly TrueNAS (VM100) boot-disk dump: stays local (the key kit holds its config), but must keep arriving.
   - { glob: /usbbk/vz/dump/vzdump-qemu-100-*.vma, max_age_h: 192, min_count: 1 }
-  # The Pi touches last-ok only after a clean backup, prune and check (02:30); older than a day means one failed.
+  # The Pi writes the date to last-ok only after a clean backup, prune and check (02:30); a 0-byte file is flagged.
   - { glob: /srv/backup-src/homelab-ws/last-ok, max_age_h: 25, min_count: 1 }
 
 # Every *.tfstate object in Garage on VM300, fetched before each daily upload with the read-only key in

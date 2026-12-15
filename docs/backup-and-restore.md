@@ -28,7 +28,7 @@ flowchart LR
 - **Immich:** its originals are not on `usbbk`. Local history is the TrueNAS snapshots of `main/immich`; the
   off-site copy is restic reading the share live over a read-only NFS mount (originals are write-once).
 - **Workstation `homelab-ws` (the Pi):** a user timer runs restic on the Pi at 02:30 into its own repository on
-  TrueNAS `main/homelab-ws` (NFS share 15, read-write for `10.9.9.200/32` only). The 04:30 run reads that
+  TrueNAS `main/homelab-ws` (NFS share 15, read-write for `10.9.9.12/32` only). The 04:30 run reads that
   repository over share 16 (read-only for pve) and uploads it in the `nfs` snapshot. It stays encrypted with the
   Pi's password (`~/.config/restic/homelab-ws.pass` on the Pi, copy in Ben's Keychain), which pve never holds.
 - **Off-site copy (24 h RPO):** `/usr/local/sbin/homelab-backup backup` refuses a replica older than 8 h, mounts
@@ -109,7 +109,7 @@ read-only through the VM100 guest agent and fails if it differs from `proxmox_ba
 - exactly two NFS shares on `/mnt/main/immich`, both enabled, `mapall media:media`, no `maproot`, no host list and
   default security: read-write for `10.9.8.0/24`, read-only for `10.9.9.20/32` (`pve`)
 - exactly two NFS shares on `/mnt/main/homelab-ws`, both enabled, `mapall homelab-ws:homelab-ws` (TrueNAS user
-  uid 3001, no login), no `maproot`, no host list and default security: read-write for `10.9.9.200/32`
+  uid 3001, no login), no `maproot`, no host list and default security: read-write for `10.9.9.12/32`
   (`homelab-ws`), read-only for `10.9.9.20/32` (`pve`)
 - NFS `bindip` includes `10.9.8.30` and `10.9.9.30`
 
@@ -455,7 +455,8 @@ The Pi's own repository needs its password, which only the Pi and Ben's Keychain
 - **Files, TrueNAS intact:** on the Pi, or a rebuilt one with the password back in
   `~/.config/restic/homelab-ws.pass`, `restic` and `nfs-common` installed, and this line in `/etc/fstab`
   (then `mkdir /mnt/homelab-ws-backup`, `systemctl daemon-reload`, `systemctl restart remote-fs.target`). Share 15
-  admits only `10.9.9.200`: give the new Pi that address, or restore from pve's copy as below.
+  admits only `10.9.9.12`, the Pi's DHCP reservation (OPNsense, Dnsmasq host `homelab-ws`, outside the
+  `.100`-`.254` pool): put the new Pi's MAC on that reservation, or restore from pve's copy as below.
 
   ```text
   10.9.9.30:/mnt/main/homelab-ws /mnt/homelab-ws-backup nfs nfsvers=4.1,soft,timeo=150,retrans=3,_netdev,x-systemd.automount,x-systemd.mount-timeout=30,x-systemd.idle-timeout=600 0 0

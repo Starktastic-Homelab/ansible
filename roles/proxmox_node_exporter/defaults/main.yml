@@ -1,0 +1,5 @@
+---
+# MGMT address only: the metrics are unauthenticated, and pve's other bridge faces the LAN.
+proxmox_node_exporter_listen: "{{ ansible_host }}:9100"
+# homelab-backup (proxmox_backup) writes its metrics here; the package creates the directory.
+proxmox_node_exporter_textfile_dir: /var/lib/prometheus/node-exporter

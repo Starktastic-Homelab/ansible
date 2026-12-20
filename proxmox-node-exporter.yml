@@ -1,0 +1,10 @@
+---
+# Manual: ansible-playbook -i inventory/hosts.yml proxmox-node-exporter.yml
+- name: Install node-exporter on the Proxmox host
+  hosts: proxmox_hosts
+  become: true
+  gather_facts: false
+  tags:
+    - proxmox_node_exporter
+  roles:
+    - role: proxmox_node_exporter

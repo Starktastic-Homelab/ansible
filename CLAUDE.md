@@ -10,6 +10,7 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
   org secret `KUBECONFIG_RAW`). Path-ignored: Markdown files (`**/*.md`), `docs/**`, `renovate.json`, `group_vars/proxmox_hosts/**`,
   `roles/ser2net/**`, `ser2net.yml`, the `proxmox_guest_startup` role, playbook, workflow and test, the `proxmox_backup`
   role, playbook, workflow and test, the `proxmox_zfs_trim` role, playbook, workflow and test, the
+  `proxmox_node_exporter` role, playbook, workflow and test, the
   `proxmox_workflow_dispatch` role, playbook, workflow and test, the `maintenance_runner` role, playbook and test
   (applied to VM300 by hand). So docs-only commits (including this file) deploy nothing; PRs still run
   `validate.yml` on them.
@@ -23,7 +24,8 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
   sysctl and SPL settings (live at once) and intel-microcode. kdump, KFENCE, rasdaemon and KSM off were removed
   from the role on 2026-11-16 and reverted on the host by hand (no tasks undo them). Pushing the `proxmox_zfs_trim`
   role, playbook or `group_vars/proxmox_hosts/zfs_trim.yml` installs the weekly trim timer
-  (`proxmox-zfs-trim.yml`). Pushing the `proxmox_workflow_dispatch` role, playbook or
+  (`proxmox-zfs-trim.yml`). Pushing the `proxmox_node_exporter` role or playbook installs node-exporter on the host's
+  MGMT address (`proxmox-node-exporter.yml`), which apps scrapes for the pve alerts. Pushing the `proxmox_workflow_dispatch` role, playbook or
   `group_vars/proxmox_hosts/{workflow_dispatch,vault_workflow_dispatch}.yml` installs the dispatch timers
   (`proxmox-workflow-dispatch.yml`), which send the storage backstop runs.
   `format.yml` pushes Prettier commits to PR branches.

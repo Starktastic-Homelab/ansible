@@ -65,6 +65,21 @@
         state: started
       delegate_to: localhost
 
+# Bumping k3s_version upgrades nodes that already run k3s (roles/k3s_upgrade): one node at a time, masters first,
+# since a kubelet may never be newer than the apiserver. Nodes without k3s install k3s_version in the join plays and
+# are skipped here. Any failure stops the roll before the next node.
+- name: Upgrade k3s on existing masters
+  any_errors_fatal: true
+  hosts: masters
+  serial: 1
+  become: true
+  gather_facts: true
+  tags:
+    - k3s
+    - upgrade
+  roles:
+    - role: k3s_upgrade
+
 - name: Join additional masters
   any_errors_fatal: true
   hosts: masters[1:]
@@ -103,6 +118,19 @@
     - workers
   roles:
     - role: k3s_workers
+
+# Workers are drained, upgraded, checked and uncordoned one at a time, after every master runs the new version.
+- name: Upgrade k3s on existing workers
+  any_errors_fatal: true
+  hosts: workers
+  serial: 1
+  become: true
+  gather_facts: true
+  tags:
+    - k3s
+    - upgrade
+  roles:
+    - role: k3s_upgrade
 
 # Terraform has already completed replacement. All installations above must
 # succeed before restoring scheduling or starting the application bootstrap.

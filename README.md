@@ -33,7 +33,7 @@ secret `KUBECONFIG_RAW` for terraform and apps. The
 ### One deploy, from trigger to hand-off
 
 <p align="center">
-  <img src="docs/diagrams/deploy-flow.svg" alt="One run of deploy.yml: three triggers start job provision on the self-hosted runner, which takes the maintenance lock, runs the eight plays of k3s.yml, releases the lock and uploads an encrypted kubeconfig; job handoff on a GitHub-hosted runner writes KUBECONFIG_RAW for terraform and apps. A second row lists what play 8 does, ending at the Argo CD root app.">
+  <img src="docs/diagrams/deploy-flow.svg" alt="One run of deploy.yml: three triggers start job provision on the self-hosted runner, which takes the maintenance lock, runs the ten plays of k3s.yml, releases the lock and uploads an encrypted kubeconfig; job handoff on a GitHub-hosted runner writes KUBECONFIG_RAW for terraform and apps. A second row lists what play 10 does, ending at the Argo CD root app.">
 </p>
 
 `deploy.yml` has two jobs. `provision` runs on the self-hosted runner, a VM on the Proxmox host that can
@@ -48,11 +48,16 @@ anyone can download the artifacts of a public repository.
   Proxmox tags that terraform sets on the VMs.
 - **One API address.** Play 2 starts kube-vip on the control plane, and every other node joins through
   `10.9.9.99`.
-- **Replaced workers are retired first.** Play 5 goes through the workers one at a time and deletes the
+- **A version bump rolls through the nodes.** When `k3s_version` changes, play 4 upgrades the masters
+  and play 8 the workers, one node at a time and masters first. Each worker is drained with evictions
+  (PodDisruptionBudgets hold), gets the checksum-verified binary, restarts, and is uncordoned once it is Ready
+  on the new version and offers its GPU again. Any failure stops the roll and keeps the lock; a downgrade or
+  a skipped minor version stops it before anything changes. Nodes without k3s install `k3s_version` directly.
+- **Replaced workers are retired first.** Play 6 goes through the workers one at a time and deletes the
   stale Node object of a VM that was replaced, before the new agent joins.
-- **Drained nodes come back last.** Terraform sends the names it drained as `drained_nodes`. Play 7 waits
+- **Drained nodes come back last.** Terraform sends the names it drained as `drained_nodes`. Play 9 waits
   until every node is Ready, then uncordons only the listed nodes that are still in the inventory.
-- **Secrets work on the first sync.** Play 8 seeds the Sealed Secrets key and restores the TLS
+- **Secrets work on the first sync.** Play 10 seeds the Sealed Secrets key and restores the TLS
   certificates from their NFS backup before it installs Argo CD. From the root app on, Argo CD pulls
   `main` of apps by itself.
 
@@ -114,6 +119,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `k3s_masters` | further control-plane nodes | Joins them through the kube-vip address |
 | `k3s_node_retirement` | workers, one at a time | Deletes the Node object of a replaced worker VM, after checking the Proxmox API and the maintenance lock |
 | `k3s_workers` | workers | Joins the agents and applies the worker and GPU labels |
+| `k3s_upgrade` | nodes that already run K3s, one at a time | Moves them to `k3s_version` when it changes: masters in place, workers drained and uncordoned, each checked before the next |
 | `bootstrap_cluster` | the runner | A second CoreDNS replica, the Sealed Secrets key, the TLS restore, the helm-diff pin, Argo CD and its root app |
 | `i915_sriov` | Proxmox host | Installs the DKMS driver, pins the kernel, sets the boot parameters and the seven virtual functions, schedules the reboot |
 | `proxmox_backup` | Proxmox host | The backup script and timers, the USB pool import, the vzdump job, a storage quota and the TrueNAS drift check |

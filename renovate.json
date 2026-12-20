@@ -22,6 +22,13 @@
       ]
     },
     {
+      "description": "A k3s bump upgrades the running nodes on merge (roles/k3s_upgrade), so its PR says so.",
+      "matchPackageNames": ["k3s-io/k3s"],
+      "prBodyNotes": [
+        "**Merging upgrades k3s on every node**, one at a time: the master restarts in place (the API drops for a moment), then each worker is drained, upgraded and uncordoned. Read the release notes, and merge when someone can watch the deploy. A failed node stops the roll and keeps the maintenance lock; a downgrade or a skipped minor version fails before anything changes."
+      ]
+    },
+    {
       "description": "Avoid duplicate helm updates: the custom regex manager already tracks the azure/setup-helm version input via the inline renovate comment",
       "matchManagers": ["github-actions"],
       "matchDepNames": ["helm"],

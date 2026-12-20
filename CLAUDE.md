@@ -102,6 +102,9 @@ Changing a contract means changing both sides together; see `../CLAUDE.md`.
   sets `configs.params.controller.metrics.application.conditions: ComparisonError`. apps scrapes them
   (`infrastructure/configs/templates/argocd/servicemonitor-chart-metrics.yaml`) and alerts on them
   (`services/operations/kube-prometheus-stack/manifests/custom-rules.yaml`).
+- → apps metrics: `inventory/hosts.yml` (pve `ansible_host`), `roles/proxmox_node_exporter/defaults/main.yml` (port
+  9100) and `write_metrics` in `roles/proxmox_backup/files/homelab-backup.py` (metric names, `mode` values). apps scrapes
+  and alerts on them in `services/operations/kube-prometheus-stack/manifests/pve.yaml`.
 - → apps: `roles/bootstrap_cluster/tasks/{argocd,main,restore-certs}.yml`, worker labels in
   `roles/k3s_workers/tasks/main.yml`, NFS in `group_vars/all/vars.yml`.
 

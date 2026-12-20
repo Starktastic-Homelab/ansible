@@ -45,10 +45,10 @@
       - k3s_upgrade_desired_parts[1] - k3s_upgrade_installed_parts[1] <= 1
       - ansible_architecture in k3s_upgrade_assets
     fail_msg: >-
-      {{ inventory_hostname }} runs k3s {{ k3s_upgrade_installed or 'of an unknown version' }} and k3s_version is
-      {{ k3s_version }}. Only upgrades within a major version and at most one minor version at a time roll by
-      themselves: Kubernetes does not support downgrades or skipping a minor version. Set k3s_version to a version
-      this node can move to, or upgrade it by hand.
+      {{ inventory_hostname }} runs k3s {{ k3s_upgrade_installed or 'of an unknown version' }} and k3s_version is {{
+      k3s_version }}. Only upgrades within a major version and at most one minor version at a time roll by themselves:
+      Kubernetes does not support downgrades or skipping a minor version. Set k3s_version to a version this node can
+      move to, or upgrade it by hand.
 
 - name: Report the planned upgrade in check mode
   when:
@@ -56,8 +56,8 @@
     - ansible_check_mode
   ansible.builtin.debug:
     msg: >-
-      Would upgrade {{ inventory_hostname }} from {{ k3s_upgrade_installed }} to {{ k3s_version }}
-      {{ '(drained first)' if 'workers' in group_names else '(in place, the API drops while it restarts)' }}.
+      Would upgrade {{ inventory_hostname }} from {{ k3s_upgrade_installed }} to {{ k3s_version }} {{ '(drained first)'
+      if 'workers' in group_names else '(in place, the API drops while it restarts)' }}.
 
 - name: Upgrade k3s on this node
   when:
@@ -145,8 +145,8 @@
             msg: >-
               Draining {{ inventory_hostname }} failed, so k3s stays at {{ k3s_upgrade_installed }} there and on every
               node after it. The node is schedulable again unless it was cordoned before. Find the pod that would not
-              leave (a PodDisruptionBudget, a pod without a controller, or one slower than
-              {{ k3s_upgrade_drain_timeout }} s), then re-run the deploy.
+              leave (a PodDisruptionBudget, a pod without a controller, or one slower than {{ k3s_upgrade_drain_timeout
+              }} s), then re-run the deploy.
 
     - name: Verify maintenance ownership immediately before replacing k3s
       delegate_to: localhost
@@ -208,9 +208,9 @@
         name: "{{ inventory_hostname }}"
       register: k3s_upgrade_node_after
       until: >-
-        k3s_upgrade_node_after.resources | default([]) | length == 1
-        and k3s_upgrade_node_after.resources[0].status.nodeInfo.kubeletVersion | default('') == k3s_version
-        and (k3s_upgrade_node_after.resources[0].status.conditions | default([])
+        k3s_upgrade_node_after.resources | default([]) | length == 1 and
+        k3s_upgrade_node_after.resources[0].status.nodeInfo.kubeletVersion | default('') == k3s_version and
+        (k3s_upgrade_node_after.resources[0].status.conditions | default([])
              | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0)
       retries: "{{ k3s_upgrade_ready_retries }}"
       delay: "{{ k3s_upgrade_ready_delay }}"
@@ -241,8 +241,7 @@
         name: "{{ inventory_hostname }}"
       register: k3s_upgrade_node_resources
       until: >-
-        k3s_upgrade_node_resources.resources | default([]) | length == 1
-        and (k3s_upgrade_extended_resources
+        k3s_upgrade_node_resources.resources | default([]) | length == 1 and (k3s_upgrade_extended_resources
              | difference(k3s_upgrade_node_resources.resources[0].status.allocatable | default({}) | dict2items
                           | rejectattr('value', 'in', ['0', 0]) | map(attribute='key') | list)
              | length == 0)

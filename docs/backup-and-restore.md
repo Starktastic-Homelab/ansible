@@ -147,7 +147,7 @@ role `proxmox_node_exporter`), and apps `services/operations/kube-prometheus-sta
   age. `PveKernelCrashRecord` fires while it is above 0, so a crash nags daily until the record is archived
   ("After a kernel crash" below); the 2026-12-17 crash went unseen for 3 days on email alone.
 - `homelab_backup_last_success_timestamp_seconds{mode}` (`homelab-backup-<mode>.prom`, only after a run without
-  problems): `PveBackupStale` fires past 26 h (`backup`), 8 d 2 h (`maint`) or 3 h (`health`), or when a mode's
+  problems): `PveBackupStale` fires past 30 h (`backup`), 8 d 2 h (`maint`) or 3 h (`health`), or when a mode's
   file is missing while pve is scraped. A failed metrics write is logged (`metrics write failed: …`) and is not a
   problem; the staleness alert catches it.
 

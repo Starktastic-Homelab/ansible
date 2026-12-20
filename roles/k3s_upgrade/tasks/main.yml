@@ -1,0 +1,254 @@
+---
+# Moves a node that already runs k3s to k3s_version. k3s.yml runs this one host at a time (serial: 1), masters before
+# workers, because a kubelet may never be newer than the apiserver. Nodes without k3s are left to the join roles,
+# which install k3s_version directly. Only the binary changes: the systemd unit, its flags and config.yaml stay as
+# the install wrote them, the same thing system-upgrade-controller does.
+#
+# A failure stops the roll: k3s.yml's upgrade plays are any_errors_fatal, so no later node is touched, the
+# bootstrap play does not run and deploy.yml keeps the maintenance lock (its release step runs only on success).
+
+- name: Check whether k3s is installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/k3s
+  register: k3s_upgrade_binary
+
+- name: Read the installed k3s version
+  ansible.builtin.command:
+    argv: [/usr/local/bin/k3s, --version]
+  register: k3s_upgrade_version_output
+  changed_when: false
+  check_mode: false
+  when: k3s_upgrade_binary.stat.exists
+
+- name: Compare the installed version with k3s_version
+  ansible.builtin.set_fact:
+    k3s_upgrade_installed: "{{ k3s_upgrade_installed_value }}"
+    k3s_upgrade_installed_parts: >-
+      {{ k3s_upgrade_installed_value | regex_findall(k3s_upgrade_pattern) | first | default([]) | map('int') | list }}
+    k3s_upgrade_desired_parts: >-
+      {{ k3s_version | regex_findall(k3s_upgrade_pattern) | first | default([]) | map('int') | list }}
+    k3s_upgrade_needed: "{{ k3s_upgrade_binary.stat.exists and k3s_upgrade_installed_value != k3s_version }}"
+  vars:
+    k3s_upgrade_pattern: '^v(\d+)\.(\d+)\.(\d+)\+k3s(\d+)$'
+    k3s_upgrade_installed_value: >-
+      {{ (k3s_upgrade_version_output.stdout | default(''))
+         | regex_findall('(?m)^k3s version (v\S+)') | first | default('') }}
+
+- name: Refuse a downgrade, a skipped minor version or an unreadable version
+  when: k3s_upgrade_needed | bool
+  ansible.builtin.assert:
+    that:
+      - k3s_upgrade_desired_parts | length == 4
+      - k3s_upgrade_installed_parts | length == 4
+      - k3s_upgrade_desired_parts > k3s_upgrade_installed_parts
+      - k3s_upgrade_desired_parts[0] == k3s_upgrade_installed_parts[0]
+      - k3s_upgrade_desired_parts[1] - k3s_upgrade_installed_parts[1] <= 1
+      - ansible_architecture in k3s_upgrade_assets
+    fail_msg: >-
+      {{ inventory_hostname }} runs k3s {{ k3s_upgrade_installed or 'of an unknown version' }} and k3s_version is {{
+      k3s_version }}. Only upgrades within a major version and at most one minor version at a time roll by themselves:
+      Kubernetes does not support downgrades or skipping a minor version. Set k3s_version to a version this node can
+      move to, or upgrade it by hand.
+
+- name: Report the planned upgrade in check mode
+  when:
+    - k3s_upgrade_needed | bool
+    - ansible_check_mode
+  ansible.builtin.debug:
+    msg: >-
+      Would upgrade {{ inventory_hostname }} from {{ k3s_upgrade_installed }} to {{ k3s_version }} {{ '(drained first)'
+      if 'workers' in group_names else '(in place, the API drops while it restarts)' }}.
+
+- name: Upgrade k3s on this node
+  when:
+    - k3s_upgrade_needed | bool
+    - not ansible_check_mode
+  vars:
+    k3s_upgrade_asset: "{{ k3s_upgrade_assets[ansible_architecture] }}"
+    k3s_upgrade_tag_url: "{{ k3s_upgrade_release_url }}/{{ k3s_version | urlencode }}"
+    k3s_upgrade_staged: "{{ k3s_upgrade_staging_dir }}/k3s-{{ k3s_version }}"
+    k3s_upgrade_is_worker: "{{ 'workers' in group_names }}"
+  block:
+    - name: Create the staging directory
+      ansible.builtin.file:
+        path: "{{ k3s_upgrade_staging_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    # Download before draining, so a missing release or a bad checksum fails while the node still runs everything.
+    - name: Download and verify the k3s binary
+      ansible.builtin.get_url:
+        url: "{{ k3s_upgrade_tag_url }}/{{ k3s_upgrade_asset.binary }}"
+        checksum: "sha256:{{ k3s_upgrade_tag_url }}/{{ k3s_upgrade_asset.checksums }}"
+        dest: "{{ k3s_upgrade_staged }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Read the Node before the upgrade
+      delegate_to: localhost
+      become: false
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Node
+        name: "{{ inventory_hostname }}"
+      register: k3s_upgrade_node_before
+
+    # A Node cordoned before the upgrade stays cordoned after it. Extended resources (the GPU VF) that the Node
+    # offered before must come back once the restarted kubelet re-registers its device plugins.
+    - name: Record the scheduling state and extended resources to restore
+      ansible.builtin.set_fact:
+        k3s_upgrade_was_unschedulable: >-
+          {{ k3s_upgrade_node_before.resources[0].spec.unschedulable | default(false) | bool }}
+        k3s_upgrade_extended_resources: >-
+          {{ k3s_upgrade_node_before.resources[0].status.allocatable | default({}) | dict2items
+             | selectattr('key', 'search', '/') | rejectattr('value', 'in', ['0', 0]) | map(attribute='key') | list }}
+
+    # kubectl drain, not kubernetes.core.k8s_drain: k8s_drain fails at the first PodDisruptionBudget refusal and only
+    # warns when its wait times out, while kubectl retries evictions and exits non-zero at --timeout. Evictions (no
+    # --disable-eviction, unlike Terraform's drain of every node) keep PodDisruptionBudgets such as Authentik's.
+    - name: Drain the worker
+      when: k3s_upgrade_is_worker | bool
+      block:
+        - name: Drain the worker through the control plane
+          delegate_to: "{{ groups['masters'][0] }}"
+          ansible.builtin.command:
+            argv:
+              - k3s
+              - kubectl
+              - drain
+              - "{{ inventory_hostname }}"
+              - --ignore-daemonsets
+              - --delete-emptydir-data
+              - --timeout={{ k3s_upgrade_drain_timeout }}s
+          changed_when: true
+
+      rescue:
+        # k3s is still the old version here, so the node can safely take work again.
+        - name: Uncordon the worker after a failed drain
+          when: not (k3s_upgrade_was_unschedulable | bool)
+          delegate_to: localhost
+          become: false
+          kubernetes.core.k8s:
+            state: patched
+            api_version: v1
+            kind: Node
+            name: "{{ inventory_hostname }}"
+            definition:
+              spec:
+                unschedulable: false
+
+        - name: Stop the roll after a failed drain
+          ansible.builtin.fail:
+            msg: >-
+              Draining {{ inventory_hostname }} failed, so k3s stays at {{ k3s_upgrade_installed }} there and on every
+              node after it. The node is schedulable again unless it was cordoned before. Find the pod that would not
+              leave (a PodDisruptionBudget, a pod without a controller, or one slower than {{ k3s_upgrade_drain_timeout
+              }} s), then re-run the deploy.
+
+    - name: Verify maintenance ownership immediately before replacing k3s
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "{{ playbook_dir }}/scripts/maintenance_lock.py"
+          - verify
+          - --root
+          - "{{ k3s_upgrade_maintenance_root }}"
+      changed_when: false
+
+    # copy writes a temporary file beside the target and renames it, so the running binary is never overwritten
+    # in place.
+    - name: Replace the k3s binary
+      ansible.builtin.copy:
+        src: "{{ k3s_upgrade_staged }}"
+        dest: /usr/local/bin/k3s
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+
+    # Pods keep running while k3s restarts (the unit only stops the k3s process); a master's API is away until it
+    # comes back.
+    - name: Restart k3s on the new version
+      ansible.builtin.systemd:
+        name: "{{ 'k3s' if 'masters' in group_names else 'k3s-agent' }}"
+        state: restarted
+
+    - name: Wait for the API on the VIP
+      when: "'masters' in group_names"
+      delegate_to: localhost
+      become: false
+      ansible.builtin.wait_for:
+        host: "{{ vip_address }}"
+        port: 6443
+        timeout: 300
+        state: started
+
+    # readyz covers etcd, so a master that comes back without a healthy datastore stops the roll here.
+    - name: Wait for the apiserver and etcd to report ready
+      when: "'masters' in group_names"
+      ansible.builtin.command:
+        argv: [k3s, kubectl, get, --raw, /readyz]
+      register: k3s_upgrade_readyz
+      until: k3s_upgrade_readyz.rc == 0 and k3s_upgrade_readyz.stdout == 'ok'
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: Wait for the Node to be Ready on the new version
+      delegate_to: localhost
+      become: false
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Node
+        name: "{{ inventory_hostname }}"
+      register: k3s_upgrade_node_after
+      until: >-
+        k3s_upgrade_node_after.resources | default([]) | length == 1 and
+        k3s_upgrade_node_after.resources[0].status.nodeInfo.kubeletVersion | default('') == k3s_version and
+        (k3s_upgrade_node_after.resources[0].status.conditions | default([])
+             | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0)
+      retries: "{{ k3s_upgrade_ready_retries }}"
+      delay: "{{ k3s_upgrade_ready_delay }}"
+
+    - name: Uncordon the worker
+      when:
+        - k3s_upgrade_is_worker | bool
+        - not (k3s_upgrade_was_unschedulable | bool)
+      delegate_to: localhost
+      become: false
+      kubernetes.core.k8s:
+        state: patched
+        api_version: v1
+        kind: Node
+        name: "{{ inventory_hostname }}"
+        definition:
+          spec:
+            unschedulable: false
+
+    # Checked after the uncordon, so a missing GPU stops the roll without also keeping the node's capacity away.
+    - name: Wait for the Node to offer its extended resources again
+      when: k3s_upgrade_extended_resources | length > 0
+      delegate_to: localhost
+      become: false
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Node
+        name: "{{ inventory_hostname }}"
+      register: k3s_upgrade_node_resources
+      until: >-
+        k3s_upgrade_node_resources.resources | default([]) | length == 1 and (k3s_upgrade_extended_resources
+             | difference(k3s_upgrade_node_resources.resources[0].status.allocatable | default({}) | dict2items
+                          | rejectattr('value', 'in', ['0', 0]) | map(attribute='key') | list)
+             | length == 0)
+      retries: "{{ k3s_upgrade_ready_retries }}"
+      delay: "{{ k3s_upgrade_ready_delay }}"
+
+    - name: Remove the staged binary
+      ansible.builtin.file:
+        path: "{{ k3s_upgrade_staged }}"
+        state: absent

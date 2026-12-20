@@ -1,0 +1,22 @@
+---
+# Where the released binaries and their checksum files live. The tag goes in the path urlencoded (v1.37.4%2Bk3s1).
+k3s_upgrade_release_url: https://github.com/k3s-io/k3s/releases/download
+
+# The downloaded binary waits here, checksum-verified, until the node is drained.
+k3s_upgrade_staging_dir: /var/lib/rancher/k3s/upgrade
+
+# Release asset and checksum file per CPU architecture.
+k3s_upgrade_assets:
+  x86_64: { binary: k3s, checksums: sha256sum-amd64.txt }
+  aarch64: { binary: k3s-arm64, checksums: sha256sum-arm64.txt }
+
+# Seconds kubectl drain may take, PodDisruptionBudget retries included. Main qBittorrent alone has a 600 s grace
+# period, so this must stay well above that.
+k3s_upgrade_drain_timeout: 900
+
+# How long a restarted node may take to report Ready on the new version (retries x delay seconds).
+k3s_upgrade_ready_retries: 60
+k3s_upgrade_ready_delay: 10
+
+# Shared with deploy.yml's lock; the same root k3s_node_retirement verifies.
+k3s_upgrade_maintenance_root: /maintenance

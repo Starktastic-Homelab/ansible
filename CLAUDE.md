@@ -63,8 +63,11 @@ A new guest image (replaced VMs) uses `current-stack` mode instead, plus the Ope
 
 ## Gotchas and past decisions
 
-- Bumping `k3s_version` doesn't upgrade existing nodes: install runs only when `/usr/local/bin/k3s` is
-  absent (`roles/k3s_common/tasks/main.yml`).
+- Bumping `k3s_version` rolls the upgrade on merge (`roles/k3s_upgrade`, plays "Upgrade k3s on existing masters/
+  workers" in `k3s.yml`): one node at a time, masters in place first, then each worker drained with evictions,
+  binary swapped (install flags untouched), Ready on the new version and GPU back before the next. A failure stops
+  the roll with the lock held; a downgrade or skipped minor fails before any change. The install script still runs
+  only where `/usr/local/bin/k3s` is absent.
 - kube-vip manifests stay out of the k3s auto-deploy dir, or the addon controller revokes their RBAC.
   The long leader-election timings are deliberate (etcd disk stalls; see the role defaults comments).
 - i915 handlers keep "Reboot host" last and use `shutdown -r +1` because the runner lives on that host.

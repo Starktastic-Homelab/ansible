@@ -138,7 +138,18 @@ the off-site-only DR known gaps.
 
 ### Alerting
 
-healthchecks.io gets `/start`, then success or `/fail` with the last 50 log lines. Email is the only channel.
+healthchecks.io gets `/start`, then success or `/fail` with the last 50 log lines, and emails on each state
+change only (one email per outage). Prometheus is the second channel, through ntfy with a daily repeat: after every
+run `homelab-backup` writes two textfile metrics into node-exporter's directory (`/var/lib/prometheus/node-exporter`,
+role `proxmox_node_exporter`), and apps `services/operations/kube-prometheus-stack/manifests/pve.yaml` alerts on them:
+
+- `homelab_backup_crash_records` (`homelab-backup-crash.prom`, every run): all records in pstore, whatever their
+  age. `PveKernelCrashRecord` fires while it is above 0, so a crash nags daily until the record is archived
+  ("After a kernel crash" below); the 2026-12-17 crash went unseen for 3 days on email alone.
+- `homelab_backup_last_success_timestamp_seconds{mode}` (`homelab-backup-<mode>.prom`, only after a run without
+  problems): `PveBackupStale` fires past 30 h (`backup`), 8 d 2 h (`maint`) or 3 h (`health`), or when a mode's
+  file is missing while pve is scraped. A failed metrics write is logged (`metrics write failed: …`) and is not a
+  problem; the staleness alert catches it.
 
 | Check | Sent by | Period | Grace |
 |---|---|---|---|

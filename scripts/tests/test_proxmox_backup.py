@@ -186,6 +186,8 @@ class FakeHost:
         module.CONF = module.SECRETS = tmp
         module.MOUNT_ROOT, module.PROC_MOUNTS, module.LOCK = tmp / 'src', tmp / 'mounts', tmp / 'lock'
         module.PSTORE = tmp / 'pstore'
+        module.TEXTFILE = tmp / 'textfile'  # never the host's node-exporter directory
+        module.TEXTFILE.mkdir(exist_ok=True)
         module.run = self.run
         module.ping = lambda url, suffix='', body='': self.pings.append((url, suffix))
         module.time.time = lambda: NOW
@@ -1246,6 +1248,84 @@ class HostSettingsTests(unittest.TestCase):
             'actual <missing>',
             "sharing.nfs.query path=/mnt/main/immich networks=['10.9.9.20/32']: mapall_user expected media, "
             'actual None'])
+
+class MetricsTests(unittest.TestCase):
+    """Textfile metrics for the apps pve alerts: crash records and the last success per mode."""
+    def setUp(self):
+        self.m = script()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.m.TEXTFILE, self.m.PSTORE = self.tmp / 'textfile', self.tmp / 'pstore'
+        self.m.TEXTFILE.mkdir()
+        self.m.LOG.clear()
+
+    def read(self, name):
+        return (self.m.TEXTFILE / name).read_text()
+
+    def test_success_writes_mode_timestamp(self):
+        self.m.write_metrics('backup', [], NOW)
+        text = self.read('homelab-backup-backup.prom')
+        self.assertIn('homelab_backup_last_success_timestamp_seconds{mode="backup"} 1800000000\n', text)
+        self.assertIn('# HELP homelab_backup_last_success_timestamp_seconds ', text)
+        self.assertIn('# TYPE homelab_backup_last_success_timestamp_seconds gauge\n', text)
+
+    def test_failed_run_keeps_old_success_file(self):
+        self.m.write_metrics('backup', [], NOW)
+        before = self.read('homelab-backup-backup.prom')
+        self.m.write_metrics('backup', ['Refused: x'], NOW + H)
+        self.assertEqual(self.read('homelab-backup-backup.prom'), before)
+
+    def test_crash_count_ignores_age(self):
+        self.m.write_metrics('health', [], NOW)
+        self.assertIn('homelab_backup_crash_records 0\n', self.read('homelab-backup-crash.prom'))
+        for name, age in (('1797468000', 30 * 24 * H), ('1797468002', 0)):
+            (self.m.PSTORE / name).mkdir(parents=True)
+            os.utime(self.m.PSTORE / name, (NOW - age, NOW - age))
+        self.m.write_metrics('health', ['kernel crash record'], NOW)
+        text = self.read('homelab-backup-crash.prom')
+        self.assertIn('# TYPE homelab_backup_crash_records gauge\n', text)
+        self.assertIn('homelab_backup_crash_records 2\n', text)
+        self.m.write_metrics('backup', [], NOW)
+        self.assertIn('homelab_backup_crash_records 2\n', self.read('homelab-backup-crash.prom'))
+
+    def test_metrics_write_is_atomic(self):
+        self.m.write_metrics('maint', [], NOW)
+        self.m.write_metrics('maint', ['x'], NOW)
+        self.assertEqual(sorted(p.name for p in self.m.TEXTFILE.iterdir()),
+                         ['homelab-backup-crash.prom', 'homelab-backup-maint.prom'])
+        self.assertEqual({oct(p.stat().st_mode & 0o777) for p in self.m.TEXTFILE.iterdir()}, {'0o644'})
+
+    def test_unreadable_pstore_is_logged_not_raised(self):
+        # The spec: a metrics failure never stops the run (an escape here would skip the healthchecks.io ping).
+        self.m.PSTORE.mkdir()
+        os.chmod(self.m.PSTORE, 0)
+        self.addCleanup(os.chmod, self.m.PSTORE, 0o755)
+        self.m.write_metrics('health', [], NOW)
+        self.assertIn('metrics write failed: PermissionError', self.m.LOG)
+
+    def test_metrics_dir_missing_is_logged_not_a_problem(self):
+        host = FakeHost(self.tmp)
+        host.install(self.m, self.tmp)
+        self.m.TEXTFILE = self.tmp / 'no-exporter'
+        self.m.health = lambda cfg: []
+        self.assertEqual(self.m.main(['health']), 0, self.m.LOG)
+        self.assertIn('metrics write failed: FileNotFoundError', self.m.LOG)
+        self.assertFalse(self.m.TEXTFILE.exists())
+
+    def test_main_calls_write_metrics_after_chown_problems(self):
+        host = FakeHost(self.tmp)
+        host.install(self.m, self.tmp)
+        def health(cfg):
+            self.m.CHOWN_PROBLEMS.append('chown of /x failed (1): denied')
+            return []
+        self.m.health = health
+        self.assertEqual(self.m.main(['health']), 1)
+        self.assertFalse((self.m.TEXTFILE / 'homelab-backup-health.prom').exists())
+        self.assertIn('homelab_backup_crash_records 0\n', self.read('homelab-backup-crash.prom'))
+        self.m.health = lambda cfg: []
+        self.assertEqual(self.m.main(['health']), 0, self.m.LOG)
+        self.assertIn('{mode="health"} 1800000000', self.read('homelab-backup-health.prom'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import re
+import tempfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -25,6 +26,8 @@ MOUNT_ROOT = Path('/srv/backup-src')
 PROC_MOUNTS = Path('/proc/mounts')
 LOCK = Path('/run/lock/homelab-backup.lock')
 PSTORE = Path('/var/lib/systemd/pstore')  # systemd-pstore archives each kernel crash here at boot
+# node-exporter's textfile directory (role proxmox_node_exporter); apps pve.yaml alerts on these metrics.
+TEXTFILE = Path('/var/lib/prometheus/node-exporter')
 LOG = []
 CHOWN_PROBLEMS = []  # a failed chown inside restic()'s finally cannot raise; main() reports these
 # soft: reads fail with EIO once the connection drops instead of blocking. A server that hangs while still
@@ -155,6 +158,36 @@ def crash_problems(max_age_s=None):
     records = sorted(p.name for p in PSTORE.iterdir() if p.stat().st_mtime > cutoff)
     return [f'kernel crash record in {PSTORE}: {", ".join(records)}. The host rebooted after a kernel crash; backups '
             f'stay off until the record is read, copied elsewhere and removed from {PSTORE}.'] if records else []
+
+
+def write_metrics(mode, problems, now):
+    """Textfile metrics for the apps pve alerts. Every run writes the crash-record count (all records, whatever their
+    age: health's 3 h window hid the 2026-12-17 crash). Only a clean run refreshes its mode's success timestamp, so a
+    failing mode goes stale. A write failure is logged, never a problem: metrics must not stop backups, and the
+    staleness alert catches a writer that stopped. A missing directory means node-exporter is not installed."""
+    try:
+        _write_metrics(mode, problems, now)
+    except OSError as error:
+        log(f'metrics write failed: {type(error).__name__}')
+
+
+def _write_metrics(mode, problems, now):
+    records = len(list(PSTORE.iterdir())) if PSTORE.is_dir() else 0
+    files = {'homelab-backup-crash.prom': (
+        '# HELP homelab_backup_crash_records Kernel crash records in /var/lib/systemd/pstore.\n'
+        '# TYPE homelab_backup_crash_records gauge\n'
+        f'homelab_backup_crash_records {records}\n')}
+    if not problems:
+        files[f'homelab-backup-{mode}.prom'] = (
+            '# HELP homelab_backup_last_success_timestamp_seconds Last homelab-backup run without problems.\n'
+            '# TYPE homelab_backup_last_success_timestamp_seconds gauge\n'
+            f'homelab_backup_last_success_timestamp_seconds{{mode="{mode}"}} {int(now)}\n')
+    for name, text in files.items():
+        # A .tmp name, then a rename: node-exporter reads only *.prom, never a half-written file.
+        with tempfile.NamedTemporaryFile('w', dir=TEXTFILE, suffix='.tmp', delete=False) as stream:
+            stream.write(text)
+        os.chmod(stream.name, 0o644)
+        os.replace(stream.name, TEXTFILE / name)
 
 
 def pool_problems(cfg):
@@ -491,6 +524,7 @@ def main(argv):
     problems += CHOWN_PROBLEMS
     for problem in problems:
         log('PROBLEM: ' + problem)
+    write_metrics(mode, problems, time.time())
     ping(url, '/fail' if problems else '', '\n'.join(LOG[-50:]))
     return 1 if problems else 0
 

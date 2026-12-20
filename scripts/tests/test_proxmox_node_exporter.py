@@ -79,6 +79,21 @@ class NodeExporterRole(unittest.TestCase):
         handlers = yaml.safe_load((ROLE / 'handlers/main.yml').read_text())
         self.assertEqual([h['name'] for h in handlers], ['Restart prometheus-node-exporter'])
 
+    def test_starts_after_network_and_keeps_retrying(self):
+        # A fixed listen address fails with "cannot assign requested address" until vmbr0 is up; Debian's unit has no
+        # network ordering and only fast restarts (5 in 10 s), so after a reboot it could stay failed for good.
+        dropin = next(t for t in tasks() if t.get('ansible.builtin.copy', {}).get('dest', '').endswith('.conf'))
+        copy = dropin['ansible.builtin.copy']
+        self.assertEqual(copy['dest'], '/etc/systemd/system/prometheus-node-exporter.service.d/50-homelab.conf')
+        self.assertEqual(dropin['notify'], 'Restart prometheus-node-exporter')
+        text = (ROLE / 'files' / copy['src']).read_text()
+        for line in ('Wants=network-online.target', 'After=network-online.target', 'Restart=always', 'RestartSec=5'):
+            self.assertIn(line + '\n', text)
+        handler = yaml.safe_load((ROLE / 'handlers/main.yml').read_text())[0]['ansible.builtin.systemd_service']
+        self.assertIs(handler['daemon_reload'], True)
+        names = [next(k for k in t if k.startswith('ansible.builtin.')) for t in tasks()]
+        self.assertLess(tasks().index(dropin), names.index('ansible.builtin.apt'))
+
     def test_args_written_before_install(self):
         # Installing first would start the service on the package default :9100 (every interface).
         names = [next(k for k in t if k.startswith('ansible.builtin.')) for t in tasks()]

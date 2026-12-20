@@ -11,6 +11,24 @@
     mode: "0644"
   notify: Restart prometheus-node-exporter
 
+# Network ordering and slow, unlimited restarts: the fixed listen address only exists once vmbr0 is up.
+- name: Create the node-exporter drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/prometheus-node-exporter.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the node-exporter unit drop-in
+  ansible.builtin.copy:
+    src: 50-homelab.conf
+    dest: /etc/systemd/system/prometheus-node-exporter.service.d/50-homelab.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart prometheus-node-exporter
+
 # No Recommends: prometheus-node-exporter-collectors pulls ipmitool -> openipmi, a unit that fails without IPMI.
 - name: Install node-exporter
   ansible.builtin.apt:

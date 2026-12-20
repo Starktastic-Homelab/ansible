@@ -1295,6 +1295,14 @@ class MetricsTests(unittest.TestCase):
                          ['homelab-backup-crash.prom', 'homelab-backup-maint.prom'])
         self.assertEqual({oct(p.stat().st_mode & 0o777) for p in self.m.TEXTFILE.iterdir()}, {'0o644'})
 
+    def test_unreadable_pstore_is_logged_not_raised(self):
+        # The spec: a metrics failure never stops the run (an escape here would skip the healthchecks.io ping).
+        self.m.PSTORE.mkdir()
+        os.chmod(self.m.PSTORE, 0)
+        self.addCleanup(os.chmod, self.m.PSTORE, 0o755)
+        self.m.write_metrics('health', [], NOW)
+        self.assertIn('metrics write failed: PermissionError', self.m.LOG)
+
     def test_metrics_dir_missing_is_logged_not_a_problem(self):
         host = FakeHost(self.tmp)
         host.install(self.m, self.tmp)

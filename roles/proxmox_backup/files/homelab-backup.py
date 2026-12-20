@@ -165,6 +165,13 @@ def write_metrics(mode, problems, now):
     age: health's 3 h window hid the 2026-12-17 crash). Only a clean run refreshes its mode's success timestamp, so a
     failing mode goes stale. A write failure is logged, never a problem: metrics must not stop backups, and the
     staleness alert catches a writer that stopped. A missing directory means node-exporter is not installed."""
+    try:
+        _write_metrics(mode, problems, now)
+    except OSError as error:
+        log(f'metrics write failed: {type(error).__name__}')
+
+
+def _write_metrics(mode, problems, now):
     records = len(list(PSTORE.iterdir())) if PSTORE.is_dir() else 0
     files = {'homelab-backup-crash.prom': (
         '# HELP homelab_backup_crash_records Kernel crash records in /var/lib/systemd/pstore.\n'
@@ -175,15 +182,12 @@ def write_metrics(mode, problems, now):
             '# HELP homelab_backup_last_success_timestamp_seconds Last homelab-backup run without problems.\n'
             '# TYPE homelab_backup_last_success_timestamp_seconds gauge\n'
             f'homelab_backup_last_success_timestamp_seconds{{mode="{mode}"}} {int(now)}\n')
-    try:
-        for name, text in files.items():
-            # A .tmp name, then a rename: node-exporter reads only *.prom, never a half-written file.
-            with tempfile.NamedTemporaryFile('w', dir=TEXTFILE, suffix='.tmp', delete=False) as stream:
-                stream.write(text)
-            os.chmod(stream.name, 0o644)
-            os.replace(stream.name, TEXTFILE / name)
-    except OSError as error:
-        log(f'metrics write failed: {type(error).__name__}')
+    for name, text in files.items():
+        # A .tmp name, then a rename: node-exporter reads only *.prom, never a half-written file.
+        with tempfile.NamedTemporaryFile('w', dir=TEXTFILE, suffix='.tmp', delete=False) as stream:
+            stream.write(text)
+        os.chmod(stream.name, 0o644)
+        os.replace(stream.name, TEXTFILE / name)
 
 
 def pool_problems(cfg):

@@ -44,7 +44,8 @@ known-bad policy rejects it. Every report explicitly says hardware acceptance
 was not tested. A green metadata check is not approval to call an upgrade
 operationally verified. Moving the guest to a newer release line is a
 packer-repo change; the host only needs a driver whose range covers
-`i915_sriov_pinned_kernel`.
+`i915_sriov_pinned_kernel` (in `group_vars/proxmox_hosts/i915_sriov.yml`, next to
+the driver version).
 
 The versions may differ, but the guest image assumes the PF runs Xe_LP CCS:
 the packer repo's `scripts/bootstrap.sh` boots the guests with

@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           DRIVER=$(grep -oP '^i915_sriov_version:\s*"\K[0-9][0-9.]*' group_vars/proxmox_hosts/i915_sriov.yml || true)
-          KERNEL=$(grep -oP '^i915_sriov_pinned_kernel:\s*"\K[0-9][0-9A-Za-z.+-]*' roles/i915_sriov/defaults/main.yml || true)
+          KERNEL=$(grep -oP '^i915_sriov_pinned_kernel:\s*"\K[0-9][0-9A-Za-z.+-]*' group_vars/proxmox_hosts/i915_sriov.yml || true)
           if [[ -z "$DRIVER" || -z "$KERNEL" ]]; then
             echo "::error::Could not read i915_sriov_version / i915_sriov_pinned_kernel (failing closed)"
             exit 1

@@ -12,6 +12,10 @@
     {
       "context": "Validate i915 metadata and policy",
       "app_id": 15368
+    },
+    {
+      "context": "Build the host driver against the pinned kernel",
+      "app_id": 15368
     }
   ]
 }

@@ -76,6 +76,16 @@ class TestBuildCheck(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(ValueError, name):
                 self.check.find_package(index, name)
 
+    def test_failure_report_tells_driver_errors_from_toolchain_faults(self):
+        compiler = "make: Entering\n/w/source/xe/x.c:9:5: error: implicit declaration of 'f'\nmake: *** Error 2\n"
+        modpost = 'ERROR: modpost: "f" [/w/source/drivers/gpu/drm/i915/i915.ko] undefined!\n'
+        loader = "gendwarfksyms: error while loading shared libraries: libdw.so.1: cannot open shared object file\n"
+        self.assertEqual(self.check.failure_report(compiler), ["/w/source/xe/x.c:9:5: error: implicit declaration of 'f'"])
+        self.assertEqual(self.check.failure_report(modpost), [modpost.strip()])
+        report = self.check.failure_report(loader)
+        self.assertIn(loader.strip(), report[0])
+        self.assertIn("CI toolchain", report[-1])
+
     def test_build_check_is_required_by_the_versioned_policy(self):
         policy = json.loads((ROOT / ".github/required-status-checks.json").read_text())
         self.assertIn(CHECK, {check["context"] for check in policy["checks"]})

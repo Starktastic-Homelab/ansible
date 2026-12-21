@@ -70,6 +70,15 @@ def find_package(index_text, name):
     return found[0]
 
 
+def failure_report(output):
+    """Compiler and modpost errors mean the driver; anything else is probably the CI toolchain."""
+    errors = [line for line in output.splitlines() if " error:" in line or line.startswith("ERROR: modpost:")]
+    if errors:
+        return errors[:20]
+    return [output[-4000:], "No compiler or modpost error above: look for a CI toolchain fault "
+            "(a missing tool or library) before deciding the driver can't build for this kernel"]
+
+
 def download(url, dest):
     with urllib.request.urlopen(url, timeout=120) as response, open(dest, "wb") as out:
         shutil.copyfileobj(response, out)
@@ -106,8 +115,7 @@ def main(argv=None):
         capture_output=True, text=True,
     )
     if build.returncode != 0 or not (source / "drivers/gpu/drm/i915/i915.ko").is_file():
-        errors = [line for line in (build.stdout + build.stderr).splitlines() if " error:" in line]
-        print("\n".join(errors[:20]) or (build.stdout + build.stderr)[-4000:])
+        print("\n".join(failure_report(build.stdout + build.stderr)))
         print("i915-sriov-dkms %s does NOT build against %s" % (driver, kernel))
         return 1
     print("i915-sriov-dkms %s builds against %s" % (driver, kernel))

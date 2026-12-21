@@ -114,6 +114,7 @@ jobs:
     # The metadata gate trusts the driver's declared kernel range; this builds the
     # driver against the pinned kernel's real headers, the way DKMS on the host will.
     # Proxmox kernels are built with trixie's gcc, so the build runs in trixie.
+    # libdw1t64: the kernel's gendwarfksyms (CONFIG_GENDWARFKSYMS) needs libdw.so.1.
     name: Build the host driver against the pinned kernel
     runs-on: ubuntu-latest
     container:
@@ -122,7 +123,7 @@ jobs:
       - name: Install the build tools
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends ca-certificates git python3 gcc make libc6-dev libelf1t64
+          apt-get install -y -qq --no-install-recommends ca-certificates git python3 gcc make libc6-dev libelf1t64 libdw1t64
 
       - name: Checkout repository
         uses: actions/checkout@v7.0.1

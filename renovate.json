@@ -64,7 +64,7 @@
       "matchPackageNames": ["proxmox-default-kernel"],
       "automerge": false,
       "prBodyNotes": [
-        "**Heads-up; merging changes nothing live** (a no-op `i915-sriov-upgrade.yml` run; nothing reboots). A new `proxmox-default-kernel` usually means Proxmox moved its default kernel to a new series: check which one with `apt show proxmox-default-kernel` on pve. If the series changed, move the host by hand in one PR: the pin's renovate `depName` (`proxmox-kernel-<series>`) and `i915_sriov_pinned_kernel` together, after checking the driver supports that kernel and the host CCS parameter (see #312 and `docs/i915-sriov.md`). If it did not, merge this PR as it is."
+        "**Heads-up.** Merging runs `i915-sriov-upgrade.yml`. It is a no-op only if the last `i915-sriov-upgrade.yml` run on `main` was green: if a driver or kernel PR merged but its run failed (say, before the kernel was installed), this run applies `main`'s driver and pin and reboots the host. Check that first. A new `proxmox-default-kernel` usually means Proxmox moved its default kernel to a new series: check which one with `apt show proxmox-default-kernel` on pve. If the series changed, move the host by hand in one PR: the pin's renovate `depName` (`proxmox-kernel-<series>`) and `i915_sriov_pinned_kernel` together, after checking the driver supports that kernel and the host CCS parameter (see #312 and `docs/i915-sriov.md`). If it did not, merge this PR as it is."
       ]
     }
   ],

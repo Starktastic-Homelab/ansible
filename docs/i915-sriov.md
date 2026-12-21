@@ -86,7 +86,10 @@ Merging runs `i915-sriov-upgrade.yml`: it pins the kernel and reboots the host a
 every VM. After recovery, run post-reboot acceptance as below.
 
 A second Renovate value, `proxmox_default_kernel_version`, is read by nothing. Its PR
-means Proxmox probably moved its default kernel to another series. Moving the host
+means Proxmox probably moved its default kernel to another series. Merging that PR
+runs `i915-sriov-upgrade.yml` too: a no-op only if the last `i915-sriov-upgrade.yml`
+run on `main` was green, otherwise it applies `main`'s driver and pin and reboots
+the host. Moving the host
 to a new series is a hand-made PR: change the pin's renovate `depName` and the pin
 together, after checking the driver's kernel range and the CCS parameter.
 

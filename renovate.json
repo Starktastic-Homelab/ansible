@@ -10,13 +10,13 @@
   "packageRules": [
     {
       "description": "Group the tooling (helm, helm-diff, argo-cd chart, galaxy collections, actions, python) into one PR, since each merge is a full deploy. k3s, kube-vip and the host GPU driver keep their own PRs: each changes the cluster or the host and is merged on its own.",
-      "matchPackageNames": ["!k3s-io/k3s", "!ghcr.io/kube-vip/kube-vip", "!strongtz/i915-sriov-dkms"],
+      "matchPackageNames": ["!k3s-io/k3s", "!ghcr.io/kube-vip/kube-vip", "!strongtz/i915-sriov-dkms", "!/^proxmox-/"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "groupName": "ansible tooling"
     },
     {
-      "description": "Every PR except the host GPU driver's says what a merge does: a push to main runs deploy.yml (the driver's file is path-ignored there and reboots the host instead, see its rule).",
-      "matchPackageNames": ["!strongtz/i915-sriov-dkms"],
+      "description": "Every PR except the host's (GPU driver, kernel pin, kernel heads-up) says what a merge does: a push to main runs deploy.yml (the driver's file is path-ignored there and reboots the host instead, see its rule).",
+      "matchPackageNames": ["!strongtz/i915-sriov-dkms", "!/^proxmox-/"],
       "prBodyNotes": [
         "**Merging runs a full k3s deploy** (`deploy.yml` on push to `main`). Before merging: no `deploy.yml` run in progress or queued, and the maintenance lock is free (`/var/lib/homelab-maintenance/operation.json` absent on the runner). To take several updates, merge them as one change, not one after another."
       ]
@@ -50,6 +50,22 @@
       "matchDatasources": ["docker"],
       "matchPackageNames": ["python"],
       "allowedVersions": "<3.15"
+    },
+    {
+      "description": "Host kernel pin (group_vars/proxmox_hosts/i915_sriov.yml): its own PR, because merging reboots the Proxmox host onto the new build",
+      "matchPackageNames": ["/^proxmox-kernel-/"],
+      "automerge": false,
+      "prBodyNotes": [
+        "**Merging reboots the Proxmox host** onto this kernel, and with it every VM including the runner (VM300). Before merging: on pve run `apt update && apt dist-upgrade`, then check `dkms status` lists `i915-sriov-dkms` as installed for this kernel. The check \"Build the host driver against the pinned kernel\" builds the same driver against this kernel's headers: if it is red, the driver can't build for this kernel, so don't dist-upgrade yet; a newer driver has to land first (approve it on the Dependency Dashboard). On merge, `i915-sriov-upgrade.yml` checks the kernel is installed, builds the driver if needed, pins the kernel and schedules the reboot. After recovery, run `i915-acceptance.yml` in post-reboot mode with the installation run ID. Merge only in a maintenance window."
+      ]
+    },
+    {
+      "description": "Heads-up when Proxmox changes its default kernel series; the value is read by nothing, and a series move is a hand-made change",
+      "matchPackageNames": ["proxmox-default-kernel"],
+      "automerge": false,
+      "prBodyNotes": [
+        "**Heads-up; merging changes nothing live** (a no-op `i915-sriov-upgrade.yml` run; nothing reboots). A new `proxmox-default-kernel` usually means Proxmox moved its default kernel to a new series: check which one with `apt show proxmox-default-kernel` on pve. If the series changed, move the host by hand in one PR: the pin's renovate `depName` (`proxmox-kernel-<series>`) and `i915_sriov_pinned_kernel` together, after checking the driver supports that kernel and the host CCS parameter (see #312 and `docs/i915-sriov.md`). If it did not, merge this PR as it is."
+      ]
     }
   ],
   "customManagers": [
@@ -64,6 +80,14 @@
       ],
       "matchStrings": [
         "#\\s*renovate:\\s*datasource=(?<datasource>.*?)\\s+depName=(?<depName>.*?)(?:\\s+registryUrl=(?<registryUrl>.*?))?\\s+.*?(?:version|[a-z0-9_]+_version):\\s*['\"]?(?<currentValue>.*?)['\"]?\\s"
+      ]
+    },
+    {
+      "description": "Host kernel pin: the value keeps its -pve suffix; Renovate bumps the Proxmox build in front of it",
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)group_vars/proxmox_hosts/i915_sriov\\.yml$/"],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)\\s+registryUrl=(?<registryUrl>\\S+)\\s+i915_sriov_pinned_kernel:\\s*\"(?<currentValue>[^\"]+?)-pve\""
       ]
     }
   ]

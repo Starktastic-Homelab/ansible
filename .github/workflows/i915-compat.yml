@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           DRIVER=$(grep -oP '^i915_sriov_version:\s*"\K[0-9][0-9.]*' group_vars/proxmox_hosts/i915_sriov.yml || true)
-          KERNEL=$(grep -oP '^i915_sriov_pinned_kernel:\s*"\K[0-9][0-9A-Za-z.+-]*' roles/i915_sriov/defaults/main.yml || true)
+          KERNEL=$(grep -oP '^i915_sriov_pinned_kernel:\s*"\K[0-9][0-9A-Za-z.+-]*' group_vars/proxmox_hosts/i915_sriov.yml || true)
           if [[ -z "$DRIVER" || -z "$KERNEL" ]]; then
             echo "::error::Could not read i915_sriov_version / i915_sriov_pinned_kernel (failing closed)"
             exit 1
@@ -109,6 +109,27 @@ jobs:
         run: |
           echo "::error::i915-sriov-dkms metadata/policy gate failed — see the PR comment. Hardware acceptance is separate."
           exit 1
+
+  driver-build:
+    # The metadata gate trusts the driver's declared kernel range; this builds the
+    # driver against the pinned kernel's real headers, the way DKMS on the host will.
+    # Proxmox kernels are built with trixie's gcc, so the build runs in trixie.
+    # libdw1t64: the kernel's gendwarfksyms (CONFIG_GENDWARFKSYMS) needs libdw.so.1.
+    name: Build the host driver against the pinned kernel
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install the build tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates git python3 gcc make libc6-dev libelf1t64 libdw1t64
+
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Build the pinned driver against the pinned kernel's headers
+        run: python3 scripts/i915_build_check.py
 
   hardware:
     name: Explicit installed-hardware validation

@@ -99,7 +99,7 @@ Changing a contract means changing both sides together; see `../CLAUDE.md`.
 - Maintenance lock ↔ terraform: `scripts/maintenance_lock.py`. `deploy.yml`, `storage*.yml` and terraform check it out
   from `main` (not the run's branch), while `roles/k3s_node_retirement` uses this copy.
 - → terraform, apps: org secret `KUBECONFIG_RAW` (`handoff` job in `deploy.yml`).
-- ↔ packer: `group_vars/proxmox_hosts/i915_sriov.yml`, `roles/i915_sriov/defaults/main.yml`,
+- ↔ packer: `group_vars/proxmox_hosts/i915_sriov.yml` (driver and kernel pin),
   `.github/workflows/i915-compat.yml`; `scripts/i915_compat.py` and its test match packer's byte for byte.
 - → apps metrics: `argocd.yml` enables the applicationset and notifications metrics Services and
   sets `configs.params.controller.metrics.application.conditions: ComparisonError`. apps scrapes them

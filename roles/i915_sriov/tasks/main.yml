@@ -66,7 +66,8 @@
       Requested kernel {{ i915_sriov_target_kernel }} is not available to proxmox-boot-tool on this host.
       Kernels known to proxmox-boot-tool:
       {{ i915_sriov_kernel_list_output.stdout }}
-      Install it first (e.g. apt install proxmox-kernel-{{ i915_sriov_target_kernel }}), then re-run.
+      Run apt update && apt dist-upgrade on this host (it installs the kernel and builds the DKMS driver for it),
+      check dkms status, then re-run.
     success_msg: "Requested kernel {{ i915_sriov_target_kernel }} is installed"
   when: i915_sriov_pinned_kernel | default('') | length > 0
 

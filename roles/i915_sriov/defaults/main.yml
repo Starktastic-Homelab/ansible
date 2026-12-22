@@ -9,13 +9,8 @@ i915_sriov_max_vfs: 7
 # scripts/i915_compat.py before anything destructive happens.
 # See: https://github.com/strongtz/i915-sriov-dkms
 
-# Pin the host to a specific kernel. This is the authoritative desired host
-# kernel: the role builds and verifies the DKMS module for it BEFORE pinning it
-# via proxmox-boot-tool and rebooting into it, and CI validates the driver
-# release against it. The kernel must already be installed.
-# Leave empty to keep the currently pinned/running kernel (CI can then no
-# longer validate the host axis and will fail closed).
-i915_sriov_pinned_kernel: "7.0.14-29-pve"
+# The host kernel pin, i915_sriov_pinned_kernel, lives next to the driver
+# version in group_vars/proxmox_hosts/i915_sriov.yml.
 
 # Required host kernel parameters, written to /etc/kernel/cmdline on a
 # systemd-boot host or /etc/default/grub otherwise. i915.xelp_enable_ccs=1

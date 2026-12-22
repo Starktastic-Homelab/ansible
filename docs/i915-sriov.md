@@ -44,7 +44,8 @@ known-bad policy rejects it. Every report explicitly says hardware acceptance
 was not tested. A green metadata check is not approval to call an upgrade
 operationally verified. Moving the guest to a newer release line is a
 packer-repo change; the host only needs a driver whose range covers
-`i915_sriov_pinned_kernel`.
+`i915_sriov_pinned_kernel` (in `group_vars/proxmox_hosts/i915_sriov.yml`, next to
+the driver version).
 
 The versions may differ, but the guest image assumes the PF runs Xe_LP CCS:
 the packer repo's `scripts/bootstrap.sh` boots the guests with
@@ -66,6 +67,31 @@ gh api --method PATCH \
   repos/Starktastic-Homelab/ansible/branches/main/protection/required_status_checks \
   --input .github/required-status-checks.json
 ```
+
+## Host kernel updates
+
+The host boots `i915_sriov_pinned_kernel` from `group_vars/proxmox_hosts/i915_sriov.yml`.
+Renovate reads Proxmox's apt repository (`deb` datasource, `pve-no-subscription`)
+and opens one PR per new build of the pinned series (`proxmox-kernel-7.0` today),
+updating it as newer builds appear. Before merging it:
+
+1. Check the PR's "Build the host driver against the pinned kernel" result. Red means
+   the pinned driver can't build for that kernel: don't upgrade the host, land a
+   newer driver first.
+2. On pve, run `apt update && apt dist-upgrade` (it installs the kernel and builds
+   the DKMS driver for it) and check `dkms status`. The role does not install
+   kernels; it stops before any change if the pinned one is missing.
+
+Merging runs `i915-sriov-upgrade.yml`: it pins the kernel and reboots the host and
+every VM. After recovery, run post-reboot acceptance as below.
+
+A second Renovate value, `proxmox_default_kernel_version`, is read by nothing. Its PR
+means Proxmox probably moved its default kernel to another series. Merging that PR
+runs `i915-sriov-upgrade.yml` too: a no-op only if the last `i915-sriov-upgrade.yml`
+run on `main` was green, otherwise it applies `main`'s driver and pin and reboots
+the host. Moving the host
+to a new series is a hand-made PR: change the pin's renovate `depName` and the pin
+together, after checking the driver's kernel range and the CCS parameter.
 
 ## Host-driver recovery and GPU acceptance
 

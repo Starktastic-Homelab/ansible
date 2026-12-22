@@ -31,7 +31,7 @@ def release_name(value):
     return value.strip().removeprefix("v").removesuffix("-sriov")
 
 
-def read_target(host_config, host_defaults, guest_config, host_version=None):
+def read_target(host_config, guest_config, host_version=None):
     def field(text, key, separator):
         matches = re.findall(r'^%s\s*%s\s*"([^"]+)"' % (key, separator), text, re.MULTILINE)
         require(len(matches) == 1, "Cannot read one declared %s" % key)
@@ -39,7 +39,7 @@ def read_target(host_config, host_defaults, guest_config, host_version=None):
 
     target = {
         "host_version": field(host_config, "i915_sriov_version", ":"),
-        "host_kernel": field(host_defaults, "i915_sriov_pinned_kernel", ":"),
+        "host_kernel": field(host_config, "i915_sriov_pinned_kernel", ":"),
         "guest_version": field(guest_config, "i915_sriov_version", "="),
         "guest_kernel_series": field(guest_config, "i915_sriov_kernel_series", "="),
     }
@@ -262,7 +262,6 @@ def main(argv=None):
             root = Path(__file__).resolve().parents[1]
             result = {"i915_acceptance_expected": read_target(
                 (root / "group_vars/proxmox_hosts/i915_sriov.yml").read_text(),
-                (root / "roles/i915_sriov/defaults/main.yml").read_text(),
                 http_get(GUEST_CONFIG_URL),
                 args.host_version,
             )}

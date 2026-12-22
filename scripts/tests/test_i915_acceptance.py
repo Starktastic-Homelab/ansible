@@ -301,19 +301,23 @@ class TestAcceptance(unittest.TestCase):
 
     def test_target_is_read_from_declared_versions_without_observed_value_fallback(self):
         self.assertTrue(hasattr(self.runtime, "read_target"), "Declared target reader is missing")
-        target = self.runtime.read_target(
-            'i915_sriov_version: "2026.09.14"\n',
-            'i915_sriov_pinned_kernel: "6.17.13-13-pve"\n',
-            'i915_sriov_version = "2026.03.05.7"\ni915_sriov_kernel_series = "6.12"\n',
-        )
+        host = 'i915_sriov_version: "2026.09.14"\ni915_sriov_pinned_kernel: "6.17.13-13-pve"\n'
+        guest = 'i915_sriov_version = "2026.03.05.7"\ni915_sriov_kernel_series = "6.12"\n'
+        target = self.runtime.read_target(host, guest)
         self.assertEqual(target, snapshot()["expected"])
-        for host, defaults, guest in (
-            ("", 'i915_sriov_pinned_kernel: "6.17.13-13-pve"', 'i915_sriov_version = "2026.03.05.7"'),
-            ('i915_sriov_version: "2026.09.14"', "", 'i915_sriov_version = "2026.03.05.7"'),
-            ('i915_sriov_version: "2026.09.14"', 'i915_sriov_pinned_kernel: "6.17.13-13-pve"', ""),
+        for host, guest in (
+            ('i915_sriov_pinned_kernel: "6.17.13-13-pve"', guest),
+            ('i915_sriov_version: "2026.09.14"', guest),
+            (host + 'i915_sriov_pinned_kernel: "6.17.13-21-pve"\n', guest),
+            (host, 'i915_sriov_version = "2026.03.05.7"'),
         ):
-            with self.subTest(host=host, defaults=defaults, guest=guest), self.assertRaises(ValueError):
-                self.runtime.read_target(host, defaults, guest)
+            with self.subTest(host=host, guest=guest), self.assertRaises(ValueError):
+                self.runtime.read_target(host, guest)
+
+    def test_repository_settings_declare_one_pin(self):
+        settings = (SCRIPTS.parent / "group_vars/proxmox_hosts/i915_sriov.yml").read_text()
+        guest = 'i915_sriov_version = "2026.03.05.7"\ni915_sriov_kernel_series = "6.12"\n'
+        self.assertRegex(self.runtime.read_target(settings, guest)["host_kernel"], r"^[0-9][0-9.]*-[0-9]+-pve$")
 
     def test_capture_allows_the_old_host_driver_but_not_unexpected_guests(self):
         self.assertTrue(hasattr(self.runtime, "validate_capture"), "Baseline capture validation is missing")

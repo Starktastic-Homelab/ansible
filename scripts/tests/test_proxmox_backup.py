@@ -125,6 +125,8 @@ class FakeHost:
             (tmp / 'disk').write_text('')
         self.restic_rc, self.nfs_mount_rc, self.local_snapshots = restic_rc or {}, nfs_mount_rc, []
         self.snapshot_age_s, self.pool, self.mounts = snapshot_age_s, pool, tmp / 'mounts'
+        # qm list rows (vmid, name, status, config lines), None for a failing qm list; the auto-start unit's SubState.
+        self.guests, self.autostart_state = [], 'dead'
         self.mounts.write_text(mounts)
         (tmp / 'healthchecks.env').write_text('HC_BACKUP=https://hc.invalid/b\nHC_HEALTH=https://hc.invalid/h\n')
         (tmp / 'excludes.txt').write_text('')
@@ -179,6 +181,18 @@ class FakeHost:
             return subprocess.CompletedProcess(argv, 0, f'usbbk/tn/pv@auto-x\t{NOW - self.snapshot_age_s}\n', '')
         if argv[:2] == ['zfs', 'get']:
             return subprocess.CompletedProcess(argv, 0, 'yes\n' if 'mounted' in argv else 'available\n', '')
+        if argv[:2] == ['systemctl', 'show']:
+            return subprocess.CompletedProcess(argv, 0, self.autostart_state + '\n', '')
+        if argv[:2] == ['qm', 'list'] and self.guests is None:
+            return subprocess.CompletedProcess(argv, 255, '', 'ipcc_send_rec[1] failed: Connection refused\n')
+        if argv[:2] == ['qm', 'list'] and self.guests:  # the form pve printed on 2026-12-06
+            rows = ''.join(f'{vmid:>10} {name:<20} {status:<10} 1024               4.00 0         \n'
+                           for vmid, name, status, _ in self.guests)
+            return subprocess.CompletedProcess(
+                argv, 0, '      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID       \n' + rows, '')
+        if argv[:2] == ['qm', 'config']:
+            config = next(config for vmid, _, _, config in self.guests if str(vmid) == argv[2])
+            return subprocess.CompletedProcess(argv, 0, ''.join(line + '\n' for line in config), '')
         out = 'all pools are healthy\n' if argv[:2] == ['zpool', 'status'] else ''
         return subprocess.CompletedProcess(argv, 0, out, '')
 
@@ -1325,6 +1339,61 @@ class MetricsTests(unittest.TestCase):
         self.m.health = lambda cfg: []
         self.assertEqual(self.m.main(['health']), 0, self.m.LOG)
         self.assertIn('{mode="health"} 1800000000', self.read('homelab-backup-health.prom'))
+
+
+class GuestHealthTests(unittest.TestCase):
+    GUESTS = [(100, 'truenas', 'running', ['onboot: 1']),
+              (101, 'storage-01', 'stopped', ['name: storage-01', 'onboot: 1', 'startup: order=2,up=30']),
+              (200, 'kube-master-01', 'stopped', ['onboot: 1', 'lock: backup']),
+              (300, 'runner', 'stopped', ['name: runner']),
+              (900, 'packer-base-debian-13.8.0-20261129130930', 'stopped', ['onboot: 1', 'template: 1'])]
+
+    def health(self, guests, autostart_state='dead', **kind):
+        m = script()
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            host = FakeHost(tmp, **kind)
+            host.guests, host.autostart_state = guests, autostart_state
+            host.install(m, tmp)
+            return m.main(['health']), [line[9:] for line in m.LOG if line.startswith('PROBLEM: ')], host, list(m.LOG)
+
+    def test_a_stopped_onboot_guest_is_a_problem_and_a_locked_one_too(self):
+        rc, problems, host, _ = self.health(self.GUESTS)
+        self.assertEqual(rc, 1)
+        self.assertEqual(problems, ['guest 101 (storage-01) has onboot set and is stopped',
+                                    'guest 200 (kube-master-01) has onboot set and is stopped'])
+        self.assertIn(('https://hc.invalid/h', '/fail'), host.pings)
+        # One config read per guest that is not running; never one for a running guest.
+        self.assertEqual([c[2] for c in host.calls if c[:2] == ['qm', 'config']], ['101', '200', '300', '900'])
+
+    def test_stopped_guests_without_onboot_and_templates_are_quiet(self):
+        rc, problems, host, _ = self.health([g for g in self.GUESTS if g[0] in (100, 300, 900)])
+        self.assertEqual((rc, problems), (0, []))
+        self.assertIn(('https://hc.invalid/h', ''), host.pings)
+
+    def test_the_guest_check_waits_while_the_boot_time_auto_start_still_runs(self):
+        rc, problems, host, log = self.health(self.GUESTS, autostart_state='running')
+        self.assertEqual((rc, problems), (0, []))
+        self.assertIn('guest auto-start still waiting: guest check skipped', log)
+        self.assertEqual(host.calls[0], ['systemctl', 'show', '-p', 'SubState', '--value',
+                                         'homelab-guest-autostart.service'])
+        self.assertFalse([c for c in host.calls if c[0] == 'qm'])
+        for state in ('exited', 'failed', 'dead'):  # the unit is done, or never ran: the check is on
+            with self.subTest(state=state):
+                self.assertEqual(self.health(self.GUESTS, autostart_state=state)[0], 1)
+
+    def test_a_failed_guest_list_is_a_problem(self):
+        rc, problems, _, _ = self.health(None)
+        self.assertEqual(rc, 1)
+        self.assertEqual(problems, ['guest check failed: ipcc_send_rec[1] failed: Connection refused'])
+
+    def test_a_stopped_guest_is_still_reported_when_the_backup_pool_is_down(self):
+        rc, problems, host, _ = self.health(self.GUESTS, pool='')
+        self.assertEqual(rc, 1)
+        self.assertEqual(problems[:2], ['guest 101 (storage-01) has onboot set and is stopped',
+                                        'guest 200 (kube-master-01) has onboot set and is stopped'])
+        self.assertEqual(len(problems), 3)  # and the pool problem after them
+        self.assertFalse([c for c in host.calls if c[:2] in (['zfs', 'list'], ['zpool', 'status'])], host.calls)
 
 
 if __name__ == '__main__':

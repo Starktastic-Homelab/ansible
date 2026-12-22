@@ -453,10 +453,30 @@ def retained_freshness(inventory, snapshots, now, max_age_h=8):
     return problems
 
 
+def guest_problems():
+    """One problem per guest that has onboot set and is not running. pve-guests starts each such guest once per boot,
+    and homelab-guest-autostart.service (role proxmox_guest_startup) retries once the storage is up."""
+    unit = run(['systemctl', 'show', '-p', 'SubState', '--value', 'homelab-guest-autostart.service'])
+    if unit.stdout.strip() == 'running':  # up to 30 min after a boot with late NFS
+        log('guest auto-start still waiting: guest check skipped')
+        return []
+    listing = run(['qm', 'list'])
+    if listing.returncode:
+        return ['guest check failed: ' + listing.stderr.strip()[-500:]]
+    problems = []
+    for row in (line.split() for line in listing.stdout.splitlines()):
+        if len(row) > 2 and row[0].isdigit() and row[2] != 'running':
+            config = run(['qm', 'config', row[0]]).stdout.splitlines()
+            if 'onboot: 1' in config and 'template: 1' not in config:  # a locked guest is reported too
+                problems.append(f'guest {row[0]} ({row[1]}) has onboot set and is {row[2]}')
+    return problems
+
+
 def health(cfg):
     # Recent records only: one email after a crash reboot, without holding the check down (and silent about new
     # problems) for as long as backups stay paused.
-    problems = crash_problems(max_age_s=3 * 3600)
+    # The guest check comes before the pool return below: a dead backup pool must not hide a stopped guest.
+    problems = crash_problems(max_age_s=3 * 3600) + guest_problems()
     # Stop here when the pool is down: on a suspended pool zfs list, and zpool status across all pools, can block
     # for good, and a hung run sends no /fail. The other pools are checked again once this one is back.
     if pool := pool_problems(cfg):

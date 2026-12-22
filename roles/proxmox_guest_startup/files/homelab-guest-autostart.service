@@ -1,0 +1,10 @@
+# Managed by ansible (proxmox_guest_startup).
+[Unit]
+Description=Start onboot guests that pve-guests could not start (late NFS)
+After=pve-guests.service
+[Service]
+Type=simple
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/homelab-guest-autostart k3s-block 1800
+[Install]
+WantedBy=multi-user.target

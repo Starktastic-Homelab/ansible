@@ -1,7 +1,8 @@
 ---
 # Apply proxmox_guest_startup ({vmid: "order=N,up=S"}) and balloon targets to existing guests, cap the ZFS ARC,
 # and make the host reboot on a kernel crash, with current CPU microcode. Startup order and microcode take effect
-# at the next host boot; balloon and ARC cap apply live. Nothing is restarted.
+# at the next host boot; balloon and ARC cap apply live. Nothing is restarted. The guest auto-start unit is installed
+# and enabled, never started: only a host boot runs it.
 
 - name: Read guest configs
   ansible.builtin.command:
@@ -19,6 +20,32 @@
     label: "{{ item.item.key }}: {{ item.item.value }}"
   when: (item.stdout | from_json).startup | default('') != item.item.value
   changed_when: true
+
+# pve-guests starts each onboot guest once and never retries. When TrueNAS NFS answers late it refuses the storage VM
+# as "not online" (ADR 0017, D9). This unit runs once per boot, after pve-guests: it waits up to 30 min for k3s-block
+# and starts every onboot guest that is still stopped and not locked. No state and no handler: a role run must never
+# start a guest.
+- name: Install the guest auto-start script
+  ansible.builtin.copy:
+    src: homelab-guest-autostart.py
+    dest: /usr/local/sbin/homelab-guest-autostart
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the guest auto-start unit
+  ansible.builtin.copy:
+    src: homelab-guest-autostart.service
+    dest: /etc/systemd/system/homelab-guest-autostart.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable the guest auto-start unit for the next boot
+  ansible.builtin.systemd:
+    name: homelab-guest-autostart.service
+    enabled: true
+    daemon_reload: true
 
 # Crash recovery: a kernel oops or a failed ZFS assertion reboots the host, and the startup order above brings
 # the guests back. Until 2026-11-10 an oops (ZFS arc_evict) killed one thread holding a ZFS lock, and the host

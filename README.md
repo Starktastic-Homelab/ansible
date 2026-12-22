@@ -73,10 +73,12 @@ pending release. It waits its turn instead.
 The host runs the `i915-sriov-dkms` driver, which splits the integrated GPU into seven virtual functions.
 Packer bakes the guest side into the VM image, and the two sides run different releases on purpose. Every
 pull request therefore runs `scripts/i915_compat.py`, the same file that packer carries, against both
-pins. It reads upstream metadata and a short list of releases known to be bad. It does not test hardware.
+pins. It reads upstream metadata and a short list of releases known to be bad. A second check,
+`scripts/i915_build_check.py`, builds the pinned driver against the pinned kernel's headers. Neither tests
+hardware.
 
-Merging a change to `group_vars/proxmox_hosts/i915_sriov.yml` installs the driver and reboots the host a
-minute later, without taking the maintenance lock, so it belongs in a maintenance window. The runner is a
+Merging a change to `group_vars/proxmox_hosts/i915_sriov.yml` (the driver version, or the kernel pin that
+Renovate bumps) installs the driver, pins the kernel and reboots the host a minute later, without taking the maintenance lock, so it belongs in a maintenance window. The runner is a
 VM on that host, so the workflow ends before the reboot and cannot see the result. Acceptance is a
 separate run that a person starts: it compares every machine's boot ID with the baseline captured before
 the install, and runs encode probes on every worker. The version policy, the recovery steps and the
@@ -109,7 +111,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `roles/` | The roles listed below |
 | `inventory/` | `proxmox.yml`, the dynamic inventory from Proxmox tags, and `hosts.yml`, the Proxmox host |
 | `group_vars/` | K3s version, API address, NFS, node retirement, the storage VM and the host driver pin; `all/secrets.yml` is an Ansible Vault file |
-| `scripts/` | `maintenance_lock.py`, `i915_compat.py`, `i915_acceptance.py`, the GPU probe, secrets backup and restore, and the offline tests in `scripts/tests/` |
+| `scripts/` | `maintenance_lock.py`, `i915_compat.py`, `i915_build_check.py`, `i915_acceptance.py`, the GPU probe, secrets backup and restore, and the offline tests in `scripts/tests/` |
 | `docs/` | Runbooks and qualification records |
 
 | Role | Runs on | What it does |
@@ -138,9 +140,9 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 |---|---|---|
 | `deploy.yml` | dispatch from terraform, push to `main`, manual | Runs the K3s playbook under the maintenance lock, installs Argo CD, hands the kubeconfig to terraform and apps |
 | `validate.yml` | pull request, manual | Lint, syntax check and the offline test suites |
-| `i915-compat.yml` | pull request, manual | Checks the host GPU driver pin against the guest pin in packer; can call `i915-acceptance.yml` |
+| `i915-compat.yml` | pull request, manual | Checks the host GPU driver pin against the guest pin in packer, and builds the host driver against the pinned kernel; can call `i915-acceptance.yml` |
 | `format.yml` | pull request | Formats YAML and JSON, and commits the result |
-| `i915-sriov-upgrade.yml` | push that changes the host driver pin, manual | Installs the host GPU driver, then reboots the host |
+| `i915-sriov-upgrade.yml` | push that changes the host driver or kernel pin, manual | Installs the host GPU driver, pins the kernel, then reboots the host |
 | `proxmox-backup.yml` | push that changes the backup role, manual | Deploys the host-side backup |
 | `proxmox-guest-startup.yml` | push that changes the startup role, manual | Sets guest boot order and the host's crash behaviour |
 | `proxmox-workflow-dispatch.yml` | push that changes the dispatch role or its vars, manual | Installs the dispatch timers |
@@ -154,7 +156,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `deploy-preflight.yml` | manual | Read-only check of the deployment token's API visibility and TLS, and of sealed-secret recovery with the external Vault key |
 
 Everything that talks to the host or the cluster runs on the self-hosted runner. `format.yml`, the lint
-job of `validate.yml`, the metadata job of `i915-compat.yml` and the `handoff` job of `deploy.yml` run on
+job of `validate.yml`, the metadata and driver-build jobs of `i915-compat.yml` and the `handoff` job of `deploy.yml` run on
 GitHub-hosted runners.
 
 ## Run it

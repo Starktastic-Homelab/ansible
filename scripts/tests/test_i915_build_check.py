@@ -86,6 +86,16 @@ class TestBuildCheck(unittest.TestCase):
         self.assertIn(loader.strip(), report[0])
         self.assertIn("CI toolchain", report[-1])
 
+    def test_compiler_warning_only_when_ci_and_kernel_compilers_differ(self):
+        gcc = "gcc (Debian 14.2.0-19) 14.2.0"
+        # include/config/auto.conf leaves string values unquoted (as in proxmox-headers-7.0.14-29-pve).
+        conf = 'CONFIG_CC_IS_GCC=y\nCONFIG_CC_VERSION_TEXT=gcc (Debian 14.2.0-19) 14.2.0\nCONFIG_GCC_VERSION=140200\n'
+        self.assertIsNone(self.check.compiler_warning(gcc, conf))
+        newer = self.check.compiler_warning("gcc (Debian 14.2.0-20) 14.2.0", conf)
+        self.assertIn("14.2.0-20", newer)
+        self.assertIn("14.2.0-19", newer)
+        self.assertIsNotNone(self.check.compiler_warning(gcc, "CONFIG_CC_IS_GCC=y\n"))
+
     def test_build_check_is_required_by_the_versioned_policy(self):
         policy = json.loads((ROOT / ".github/required-status-checks.json").read_text())
         self.assertIn(CHECK, {check["context"] for check in policy["checks"]})

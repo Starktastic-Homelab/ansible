@@ -117,6 +117,7 @@ jobs:
     # libdw1t64: the kernel's gendwarfksyms (CONFIG_GENDWARFKSYMS) needs libdw.so.1.
     name: Build the host driver against the pinned kernel
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: debian:trixie
     steps:

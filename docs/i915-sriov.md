@@ -1,6 +1,6 @@
 # Intel i915 SR-IOV: driver versions, recovery and acceptance
 
-> Moved from the README on 2026-11-16. The text is unchanged.
+> Moved from the README on 2026-11-16.
 
 ## Host and guest driver versions differ on purpose
 
@@ -10,8 +10,11 @@ states the two sides need not match:
 
 | Side | Kernel | Driver | Upstream range |
 |------|--------|--------|----------------|
-| **Host** (this repo) | 7.0.14-29-pve | `2026.11.05` | 6.18 – 7.3 |
+| **Host** (this repo) | `i915_sriov_pinned_kernel` | `i915_sriov_version` | from the release notes |
 | **Guest** (packer repo) | 6.12 (Debian 13) | `2025.12.10.2` | 6.12 – 6.18 |
+
+The host values live in `group_vars/proxmox_hosts/i915_sriov.yml`, and Renovate keeps
+both current.
 
 Three axes are validated, all from upstream data for the exact tags — never
 from version ordering, equality or a curated allowlist:
@@ -30,6 +33,7 @@ though its declared kernel/ABI metadata agrees. This is a small deny list of
 observed failures, not a host/guest compatibility allowlist.
 
 ```bash
+# Example values; the current host pins are in group_vars/proxmox_hosts/i915_sriov.yml.
 python3 scripts/i915_compat.py \
   --host-version 2026.11.05 --host-kernel 7.0.14-29-pve \
   --guest-version 2025.12.10.2 --guest-kernel 6.12
@@ -80,7 +84,9 @@ updating it as newer builds appear. Before merging it:
    newer driver first.
 2. On pve, run `apt update && apt dist-upgrade` (it installs the kernel and builds
    the DKMS driver for it) and check `dkms status`. The role does not install
-   kernels; it stops before any change if the pinned one is missing.
+   kernels; it stops before any change if the pinned one is missing. If
+   `dist-upgrade` installed a newer build than the PR names, wait for Renovate
+   to update the PR, or edit the pin to the installed build.
 
 Merging runs `i915-sriov-upgrade.yml`: it pins the kernel and reboots the host and
 every VM. After recovery, run post-reboot acceptance as below.
@@ -119,9 +125,9 @@ dkms status
 proxmox-boot-tool kernel list
 ```
 
-Expect the pinned kernel (`7.0.14-29-pve`), loaded module `2026.11.05-sriov`
+Expect the pinned kernel (`i915_sriov_pinned_kernel`), loaded module `<i915_sriov_version>-sriov`
 and `/sys/module/i915/parameters/xelp_enable_ccs` = `1` (the guests show `Y`). Rolling back to a
-6.17 kernel also means reinstalling `2026.09.14`: `2026.11.05` builds only
+6.17 kernel also means reinstalling `2026.09.14`: the pinned driver builds only
 for 6.18 – 7.3, so the old kernel boots the stock i915 with no VFs.
 Keep the guest images, GPU device plugin, and application
 encoding settings unchanged. Wait for the nodes and workloads to recover,

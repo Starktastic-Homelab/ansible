@@ -79,6 +79,16 @@ def failure_report(output):
             "(a missing tool or library) before deciding the driver can't build for this kernel"]
 
 
+def compiler_warning(gcc_line, auto_conf):
+    """DKMS on the host builds with the kernel's compiler; say so when CI's differs."""
+    match = re.search(r'^CONFIG_CC_VERSION_TEXT="(.*)"$', auto_conf, re.MULTILINE)
+    kernel_cc = match.group(1) if match else "unknown"
+    if kernel_cc == gcc_line:
+        return None
+    return ("::warning::CI builds with %s but the kernel was built with %s: "
+            "this result may not match DKMS on the host" % (gcc_line, kernel_cc))
+
+
 def download(url, dest):
     with urllib.request.urlopen(url, timeout=120) as response, open(dest, "wb") as out:
         shutil.copyfileobj(response, out)
@@ -95,7 +105,8 @@ def main(argv=None):
     work = Path(args.workdir or tempfile.mkdtemp(prefix="i915-build-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
 
-    print(subprocess.run(["gcc", "--version"], capture_output=True, text=True, check=True).stdout.splitlines()[0])
+    gcc = subprocess.run(["gcc", "--version"], capture_output=True, text=True, check=True).stdout.splitlines()[0]
+    print(gcc)
     with urllib.request.urlopen(settings["index_url"], timeout=120) as response:
         index = gzip.decompress(response.read()).decode()
     filename, sha256 = find_package(index, "proxmox-headers-%s" % kernel)
@@ -106,6 +117,9 @@ def main(argv=None):
     download(DRIVER_URL.format(v=driver), driver_deb)
     for deb, dest in ((headers_deb, work / "headers"), (driver_deb, work / "driver")):
         subprocess.run(["dpkg-deb", "-x", str(deb), str(dest)], check=True)
+    warning = compiler_warning(gcc, (work / f"headers/usr/src/linux-headers-{kernel}/include/config/auto.conf").read_text())
+    if warning:
+        print(warning)
     source = work / "source"
     shutil.copytree(work / f"driver/usr/src/i915-sriov-dkms-{driver}", source)
 

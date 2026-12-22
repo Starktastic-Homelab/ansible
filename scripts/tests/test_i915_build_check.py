@@ -88,7 +88,8 @@ class TestBuildCheck(unittest.TestCase):
 
     def test_compiler_warning_only_when_ci_and_kernel_compilers_differ(self):
         gcc = "gcc (Debian 14.2.0-19) 14.2.0"
-        conf = 'CONFIG_CC_IS_GCC=y\nCONFIG_CC_VERSION_TEXT="gcc (Debian 14.2.0-19) 14.2.0"\nCONFIG_GCC_VERSION=140200\n'
+        # include/config/auto.conf leaves string values unquoted (as in proxmox-headers-7.0.14-29-pve).
+        conf = 'CONFIG_CC_IS_GCC=y\nCONFIG_CC_VERSION_TEXT=gcc (Debian 14.2.0-19) 14.2.0\nCONFIG_GCC_VERSION=140200\n'
         self.assertIsNone(self.check.compiler_warning(gcc, conf))
         newer = self.check.compiler_warning("gcc (Debian 14.2.0-20) 14.2.0", conf)
         self.assertIn("14.2.0-20", newer)

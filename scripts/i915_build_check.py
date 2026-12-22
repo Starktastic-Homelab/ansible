@@ -81,7 +81,8 @@ def failure_report(output):
 
 def compiler_warning(gcc_line, auto_conf):
     """DKMS on the host builds with the kernel's compiler; say so when CI's differs."""
-    match = re.search(r'^CONFIG_CC_VERSION_TEXT="(.*)"$', auto_conf, re.MULTILINE)
+    # auto.conf leaves strings unquoted (.config quotes them); accept both.
+    match = re.search(r'^CONFIG_CC_VERSION_TEXT="?(.*?)"?$', auto_conf, re.MULTILINE)
     kernel_cc = match.group(1) if match else "unknown"
     if kernel_cc == gcc_line:
         return None

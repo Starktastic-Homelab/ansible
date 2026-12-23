@@ -73,8 +73,8 @@
     state: absent
 
 # As on pve and the storage VM: an oops reboots VM300 instead of leaving a half-dead kernel. On 2026-12-01 an oops
-# in containerd's GC left every docker rm hanging for 10 h. A reboot mid-cutover wipes /run/homelab-cutover, and a
-# lock held across it is released per docs/maintenance-lock-release.md "After a reboot".
+# in containerd's GC left every docker rm hanging for 10 h. A CI lock held across the reboot is released per
+# docs/maintenance-lock-release.md "After a reboot"; a person's lock by its taker, with lock.sh release.
 - name: Reboot 10 s after a kernel oops
   ansible.posix.sysctl:
     name: "{{ item.key }}"

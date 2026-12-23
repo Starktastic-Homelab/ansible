@@ -128,6 +128,26 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > private_key.pem
           printf '%s\n' "$ANSIBLE_VAULT_PASSWORD" > .vault_pass
 
+      # A person's lock tools for VM300 (docs/maintenance-lock-release.md). Before Acquire, so a failed copy never
+      # keeps the lock. Skipped while any record exists, so the tools never change under a held lock.
+      - name: Install the lock tools on the runner host
+        run: |
+          test "$(cat /maintenance/runner-instance)" = "$HOMELAB_RUNNER_INSTANCE"
+          if test -e /maintenance/operation.json; then
+            echo '::warning::Maintenance lock is held; lock tools not installed (this run stops at Acquire)'
+            exit 0
+          fi
+          umask 027
+          mkdir -p /maintenance/bin
+          for f in lock.sh maintenance_lock.py; do
+            cp "maintenance-helper/scripts/$f" "/maintenance/bin/.$f.new"
+            sync "/maintenance/bin/.$f.new"
+            mv -f "/maintenance/bin/.$f.new" "/maintenance/bin/$f"
+          done
+          (cd maintenance-helper/scripts && sha256sum lock.sh maintenance_lock.py) > lock-tools.sha256
+          (cd /maintenance/bin && sha256sum -c) < lock-tools.sha256
+          cat lock-tools.sha256
+
       - name: Acquire external maintenance ownership
         run: python3 maintenance-helper/scripts/maintenance_lock.py acquire --operation ansible-deploy --github-env
 

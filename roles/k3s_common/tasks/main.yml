@@ -100,6 +100,16 @@
   when: "'masters' in group_names"
   notify: Restart k3s
 
+# The storage runbooks in apps call it through the guest agent. No notify: installing it must not restart k3s.
+- name: Install the cutover watch script
+  ansible.builtin.copy:
+    src: watch.sh
+    dest: /usr/local/sbin/cutover-watch.sh
+    owner: root
+    group: root
+    mode: "0755"
+  when: "'masters' in group_names"
+
 # Graceful node shutdown as a kubelet config drop-in: it is a KubeletConfiguration
 # field, not a kubelet-arg, so it cannot go in config.yaml.
 - name: Ensure the kubelet config drop-in directory exists

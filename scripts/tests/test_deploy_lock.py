@@ -1,4 +1,5 @@
 """Execute the workflow's lock and playbook shell steps with a harmless fixture."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -47,5 +48,62 @@ class DeployTriggerTests(unittest.TestCase):
         # Only docs: never a pattern that matches a playbook, role, inventory or script.
         for path in ('k3s.yml','roles/k3s_common/**','inventory/**','scripts/**','**'):self.assertNotIn(path,ignored)
         for path in ('**/*.md','docs/**'):self.assertNotIn(path,on('validate.yml')['pull_request'].get('paths-ignore',[]))
+
+INSTALL='Install the lock tools on the runner host'
+TOOLS=('lock.sh','maintenance_lock.py')
+
+class LockToolsInstallTests(unittest.TestCase):
+    """deploy.yml copies lock.sh and its helper to /var/lib/homelab-maintenance/bin on VM300 (mounted as /maintenance)."""
+    def steps(self):
+        return yaml.safe_load((ROOT/'.github/workflows/deploy.yml').read_text())['jobs']['provision']['steps']
+
+    def test_install_step_sits_right_before_acquire_and_is_never_skipped(self):
+        steps=self.steps();names=[x.get('name') for x in steps]
+        install=names.index(INSTALL)
+        # Before Acquire: a failed copy can never keep the lock. After the helper checkout: both files are main's.
+        self.assertEqual(names[install+1],'Acquire external maintenance ownership')
+        helper=steps[names.index('Checkout reviewed maintenance helper')]
+        self.assertLess(steps.index(helper),install)
+        # The whole of main, so scripts/lock.sh is in the checkout too.
+        self.assertEqual(helper['with']['ref'],'main');self.assertNotIn('sparse-checkout',helper['with'])
+        self.assertNotIn('if',steps[install]);self.assertNotIn('continue-on-error',steps[install])
+
+    def test_install_step_script_in_five_cases(self):
+        script=next(x for x in self.steps() if x.get('name')==INSTALL)['run']
+        with tempfile.TemporaryDirectory() as d:
+            d=Path(d);work=d/'work';work.mkdir()
+            def run(root):
+                # The job container runs a step as `sh -e`. Here the reviewed helper checkout is this checkout.
+                text=script.replace('/maintenance',str(root)).replace('maintenance-helper/scripts',str(ROOT/'scripts'))
+                return subprocess.run(['sh','-e','-c',text],cwd=work,capture_output=True,text=True,
+                                      env=dict(os.environ,HOMELAB_RUNNER_INSTANCE='fixture'))
+            def root(name,marker):
+                r=d/name;r.mkdir()
+                if marker:(r/'runner-instance').write_text(marker+'\n')
+                return r
+            good=root('good','fixture')
+            for attempt in ('install','again'):
+                with self.subTest(case=attempt):
+                    got=run(good)
+                    self.assertEqual(got.returncode,0,got.stderr)
+                    self.assertEqual(sorted(os.listdir(good/'bin')),sorted(TOOLS))  # no temp file is left
+                    self.assertEqual((good/'bin').stat().st_mode&0o777,0o750)
+                    for f in TOOLS:
+                        source=ROOT/'scripts'/f
+                        self.assertEqual((good/'bin'/f).read_bytes(),source.read_bytes())
+                        self.assertEqual((good/'bin'/f).stat().st_mode&0o777,source.stat().st_mode&0o750)
+                        self.assertIn(f+': OK',got.stdout)
+                        self.assertIn(hashlib.sha256(source.read_bytes()).hexdigest()+'  '+f,got.stdout)
+            with self.subTest(case='held lock'):
+                (good/'operation.json').write_text('{}\n');(good/'bin/lock.sh').write_text('old\n')
+                got=run(good)
+                self.assertEqual(got.returncode,0,got.stderr)
+                self.assertIn('::warning::Maintenance lock is held; lock tools not installed',got.stdout)
+                self.assertEqual((good/'bin/lock.sh').read_text(),'old\n')  # the tools never change under a held lock
+            for name,marker in (('wrong marker','other'),('missing marker',None)):
+                with self.subTest(case=name):
+                    r=root(name.replace(' ','-'),marker)
+                    self.assertNotEqual(run(r).returncode,0)
+                    self.assertFalse((r/'bin').exists())  # the mount is checked before any write
 
 if __name__=='__main__':unittest.main()

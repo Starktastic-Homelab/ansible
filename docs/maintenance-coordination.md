@@ -43,8 +43,7 @@ The same playbook also changes VM300 itself. It sets `kernel.panic_on_oops=1` an
 reboots VM300 10 s later instead of leaving a half-dead kernel. It also owns
 `runner-cleanup.service` and `.timer` (daily Docker prune and runner workspace
 cleanup, `TimeoutStartSec=1h`). A hand edit to those units is reverted on the
-next run. Don't run it during a storage cutover: an oops reboot wipes
-`/run/homelab-cutover`.
+next run. Don't run it during a storage cutover.
 
 **After an unexplained VM300 reboot:**
 - VM300 boots with SeaBIOS, so there is no efi-pstore. The oops that caused a
@@ -54,7 +53,9 @@ next run. Don't run it during a storage cutover: an oops reboot wipes
 - Check `/var/lib/homelab-maintenance/operation.json`. A lock held across the
   reboot is released per [maintenance-lock-release.md](maintenance-lock-release.md)
   "After a reboot".
-- Re-stage `/run/homelab-cutover` if a storage cutover is in progress.
+- A person's lock (`claude-code/...`) and the lock tools in
+  `/var/lib/homelab-maintenance/bin/` survive the reboot. Its taker releases it
+  with `lock.sh release`, as before.
 - On 2026-12-01 (no panic-reboot yet), an oops killed containerd's GC thread in
   `rmdir` during the nightly prune. containerd's GC then waited forever, so every
   `docker rm` hung, and each CI job stopped at "Stop containers" until its

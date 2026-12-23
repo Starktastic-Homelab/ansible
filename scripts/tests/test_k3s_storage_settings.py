@@ -93,5 +93,17 @@ class StorageSettingsTests(unittest.TestCase):
         self.assertIs(handler["changed_when"], True)
 
 
+class CutoverWatchTests(unittest.TestCase):
+    def test_watch_script_goes_to_the_masters_and_restarts_nothing(self):
+        _, task = find(common_tasks(), "ansible.builtin.copy", dest="/usr/local/sbin/cutover-watch.sh")
+        body = task["ansible.builtin.copy"]
+        self.assertEqual((body["src"], body["owner"], body["group"], body["mode"]), ("watch.sh", "root", "root", "0755"))
+        self.assertEqual(task["when"], "'masters' in group_names")
+        self.assertNotIn("notify", task)  # every other copy here restarts k3s; a watch script must not
+        script = (ROOT / "roles/k3s_common/files/watch.sh").read_text()
+        self.assertTrue(script.isascii())  # it is started through the guest agent, which hangs on a non-ASCII byte
+        self.assertIn("k3s kubectl", script)  # so it runs on a master, as root
+
+
 if __name__ == "__main__":
     unittest.main()

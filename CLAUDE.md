@@ -6,8 +6,8 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
 
 ## What runs live
 
-- **Every push to `main` is a full deploy** (`deploy.yml` → `k3s.yml`, ArgoCD helm upgrade, rewrite of
-  org secret `KUBECONFIG_RAW`). Path-ignored: Markdown files (`**/*.md`), `docs/**`, `renovate.json`, `group_vars/proxmox_hosts/**`,
+- **Every push to `main` is a full deploy** (`deploy.yml` → the lock tools onto VM300, `k3s.yml`, ArgoCD helm
+  upgrade, rewrite of org secret `KUBECONFIG_RAW`). Path-ignored: Markdown files (`**/*.md`), `docs/**`, `renovate.json`, `group_vars/proxmox_hosts/**`,
   `roles/ser2net/**`, `ser2net.yml`, the `proxmox_guest_startup` role, playbook, workflow and test, the `proxmox_backup`
   role, playbook, workflow and test, the `proxmox_zfs_trim` role, playbook, workflow and test, the
   `proxmox_node_exporter` role, playbook, workflow and test, the
@@ -29,8 +29,8 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
   `group_vars/proxmox_hosts/{workflow_dispatch,vault_workflow_dispatch}.yml` installs the dispatch timers
   (`proxmox-workflow-dispatch.yml`), which send the storage backstop runs.
   `format.yml` pushes Prettier commits to PR branches.
-- `deploy.yml` does not path-ignore this file: keep CLAUDE.md edits out of PRs that must deploy a role, since
-  a plain merge would also run the full K3s deploy and a `[skip ci]` merge would skip the role's own workflow.
+- `deploy.yml` path-ignores this file and all Markdown, so a docs edit may ride in a PR that deploys a role:
+  only the role's own workflow runs. Never merge such a PR with `[skip ci]`: that skips the role's workflow too.
 
 ## Commands
 
@@ -39,7 +39,7 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
 pip install -r requirements.txt && ansible-galaxy collection install -r requirements.yml
 python3 -m unittest discover -s scripts/tests -p 'test_maintenance*.py' -v
 python3 scripts/tests/test_<name>.py  # proxmox_csi_bootstrap, node_retirement, deploy_preflight, drain_recovery,
-                                      # deploy_lock, i915_compat, i915_acceptance,
+                                      # deploy_lock, lock_sh, i915_compat, i915_acceptance,
                                       # proxmox_backup, proxmox_guest_startup
 ansible-lint --offline                # no path argument: `.` silently skips roles/
 ```
@@ -53,7 +53,7 @@ Playbook runs need the real vault, SSH key and `PROXMOX_*` env; the inventory qu
 - Ask first (settings prompt for these): any `ansible-playbook`, including `--check` and `--syntax-check`,
   which change nothing but connect to live hosts with the vault and SSH key; `ansible-vault`; `gh workflow
   run`; merging PRs; `kubectl`/`helm` against the cluster; `scripts/maintenance_lock.py` acquire/release;
-  `scripts/maintenance_lock_op.sh` hold/release.
+  `scripts/maintenance_lock_op.sh` hold/release; `lock.sh` acquire/release on VM300.
 
 ## Before calling a change done
 
@@ -98,6 +98,10 @@ Changing a contract means changing both sides together; see `../CLAUDE.md`.
   recovery play in `k3s.yml`. ← terraform VM tags: groups in `inventory/proxmox.yml`.
 - Maintenance lock ↔ terraform: `scripts/maintenance_lock.py`. `deploy.yml`, `storage*.yml` and terraform check it out
   from `main` (not the run's branch), while `roles/k3s_node_retirement` uses this copy.
+- → apps runbooks, a person's lock: `scripts/lock.sh` (`acquire|release <op-suffix> <owner>`, operation
+  `storage-cutover:<op-suffix>`; the `storage.yml` workflow's adopt step matches the `storage-restore` one byte for
+  byte). Every deploy installs it and `maintenance_lock.py` from `main` to `/var/lib/homelab-maintenance/bin/` on
+  VM300, unless a lock is held. `roles/k3s_common` installs `/usr/local/sbin/cutover-watch.sh` on the masters.
 - → terraform, apps: org secret `KUBECONFIG_RAW` (`handoff` job in `deploy.yml`).
 - ↔ packer: `group_vars/proxmox_hosts/i915_sriov.yml` (driver and kernel pin),
   `.github/workflows/i915-compat.yml`; `scripts/i915_compat.py` and its test match packer's byte for byte.

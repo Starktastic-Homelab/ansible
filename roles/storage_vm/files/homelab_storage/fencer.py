@@ -21,7 +21,7 @@ import threading
 import time
 
 from . import config, fence_policy, host, kube, lio, lvm, metrics, nft, reconcile
-from .ledger import FENCED, Cluster, tag_fenced
+from .ledger import FENCED, HOLD_FENCE, Cluster, tag_fenced
 
 METRICS = 'storage-fencer'
 NODES = '/api/v1/nodes'
@@ -57,6 +57,8 @@ class Fencer:
         self.unsettle_failed = set()  # a fell-off signal kept until the retag to unknown lands
         self.watch_start = None  # server time from which NotReady counts; reset by a failed read or a read gap (F18)
         self.last_read = None  # server time of the last successful read
+        self.refusing = {}  # worker -> why this loop did not fence it; only workers that are not Ready and not fenced
+        self.holds = None  # the hold tags this loop read; None until it has read them
 
     def worker(self, name):
         if name not in self.addrs:
@@ -162,6 +164,9 @@ class Fencer:
 
     def loop_once(self):
         try:
+            # Per loop: a loop that reaches no decision (blind, lock wait, error) shows no refusal and, if it did not
+            # read the tags, no hold either. StorageFencerBlind and StorageFenceFailed cover those loops.
+            self.refusing, self.holds = {}, None
             # The API is read after the lock wait (a reconcile or a proof poll can hold it for minutes), so the
             # decision never acts on a reading older than the lock wait.
             try:
@@ -195,7 +200,9 @@ class Fencer:
 
     def _opening_proofs(self, lio_):
         """{tagged worker: True (still cut) | False (not cut) | None (the proof failed to run)}."""
-        fenced = self.cluster().fenced()
+        cluster = self.cluster()
+        self.holds = cluster.holds()  # this loop's one tag read before the API: a second vgs is not needed
+        fenced = cluster.fenced()
         tagged = sorted(n for n in fenced if n in self.addrs)
         self.unsettle_failed &= {n for n, b in fenced.items() if b != fence_policy.UNKNOWN}
         if not self.started:
@@ -245,6 +252,8 @@ class Fencer:
         self.active = set(fenced)  # a mid-loop metrics write must not show a fenced worker as 0
         history = fence_policy.BootHistory.load(fence_policy.HISTORY_PATH)
         v = fence_policy.evaluate(nodes, vas, cluster, history, self.cfg, server_time, opened, self.watch_start)
+        # Before the fence steps, so their mid-loop metrics writes carry it. A fenced worker's reason is only logged.
+        self.refusing = {n: r for n, r in v.reasons.items() if n not in fenced}
         if cluster.errors:
             # Re-apply the valid fences only: a bad tag may stand for a fenced worker, so nothing is relaxed or added.
             for e in cluster.errors:
@@ -277,6 +286,10 @@ class Fencer:
         samples += [('storage_fence_acl_delete_started_timestamp_seconds', {'node': w},
                      self.acl_delete_started.get(w, 0)) for w in sorted(self.addrs)]
         samples += [('storage_fencer_api_errors_total', {'code': c}, n) for c, n in sorted(self.api_errors.items())]
+        # apps alerts on both (StorageFencerRefusing names the two waiting reasons): keep names and labels in step.
+        samples += [('storage_fencer_refusing', {'node': n, 'reason': r}, 1) for n, r in sorted(self.refusing.items())]
+        if self.holds is not None:
+            samples.append(('storage_hold_fence', {}, int(HOLD_FENCE in self.holds)))
         metrics.write(METRICS, samples)
 
     def run(self):

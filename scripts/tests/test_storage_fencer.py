@@ -341,6 +341,8 @@ class FenceTest(Base):
                 self.assertEqual(f.find('api.patch'), [])
                 self.assertEqual(f.fenced_set, set())
                 self.assertIn(f'w2: {hold}', self.err)
+                self.assertIn(f'storage_fencer_refusing{{node="w2",reason="{hold}"}} 1\n', self.prom())
+                self.assertIn(f'storage_hold_fence {int(hold == "hold_fence")}\n', self.prom())
 
 
 class SettleTest(Base):
@@ -792,6 +794,8 @@ class LoopTest(Base):
                 self.assertEqual([c[0] for c, _ in f.calls], ['vgs', 'api.get'] * 2)  # retained tags read (vgs only), no proof yet
                 self.assertIn(f'storage_fencer_api_errors_total{{code="{code}"}} 2\n', self.prom())
                 self.assertIn('storage_fencer_last_api_success_timestamp_seconds 0\n', self.prom())
+                self.assertIn('storage_hold_fence 0\n', self.prom())  # the tags are read before the API
+                self.assertNotIn('storage_fencer_refusing', self.prom())
 
     def test_history_records_any_ready_state_and_freezes(self):
         # w2 is Ready again with a bootID it had before the fence: it stays fenced and its history must not move.
@@ -828,8 +832,9 @@ class LoopTest(Base):
         for line in ('storage_fence_active{node="w1"} 0', 'storage_fence_active{node="w2"} 1',
                      'storage_fence_failures_total 0', f'storage_fencer_last_api_success_timestamp_seconds {LOCAL_NOW}',
                      'storage_fencer_api_errors_total{code="auth"} 0',
-                     'storage_fencer_api_errors_total{code="unreachable"} 0'):
+                     'storage_fencer_api_errors_total{code="unreachable"} 0', 'storage_hold_fence 0'):
             self.assertIn(line + '\n', text)
+        self.assertNotIn('storage_fencer_refusing', text)  # w2 was fenced in this loop: no refusal
 
     def test_cli_commands_never_write_metrics(self):
         self.fake(nodes=[node('w1'), node('w2', ready=False, age=10)])
@@ -1056,6 +1061,64 @@ class DrainGaugeTest(Base):
         self.fake(nodes=[node('w1'), node('w2', ready=False)])
         self.cli('fence', 'w2')
         self.assertFalse((self.tmp / 'textfile/storage-fencer.prom').exists())
+
+
+class RefusingGaugeTest(Base):
+    """storage_fencer_refusing{node,reason}: one series per worker that is not Ready and not fenced, never 0.
+    storage_hold_fence: 1 or 0, absent in a loop that did not read the tags. apps alerts on both (ADR 0017)."""
+
+    def refusing(self):
+        return [line for line in self.prom().splitlines() if line.startswith('storage_fencer_refusing')]
+
+    def test_waiting_reason_is_exported(self):
+        self.fake(nodes=[node('w1'), node('w2', ready=False, age=10)])
+        self.loop()
+        self.assertEqual(self.refusing(), ['storage_fencer_refusing{node="w2",reason="not-ready-too-short"} 1'])
+        self.assertIn('storage_hold_fence 0\n', self.prom())
+
+    def test_fenced_worker_has_no_series(self):
+        # w2 is tagged and not Ready: its reason is only logged; StorageWorkerFenced covers a fenced worker.
+        self.fake(nodes=[node('w1'), node('w2', ready=False)], tags=[f'fenced:w2:{A}'], fenced_set=[W2_ADDR],
+                  acls=[W1])
+        self.loop(self.running())
+        self.assertIn('w2: not-ready', self.err)
+        self.assertEqual(self.refusing(), [])
+
+    def test_blind_loop_shows_no_series_but_the_hold(self):
+        f = self.hung_w2(tags=['hold_fence'])
+        fz = self.loop()
+        self.assertEqual(self.refusing(), ['storage_fencer_refusing{node="w2",reason="hold_fence"} 1'])
+        f.api.error = kube.ApiUnreachable('down')
+        self.loop(fz)
+        self.assertEqual(self.refusing(), [])  # no decision in this loop; StorageFencerBlind covers it
+        self.assertIn('storage_hold_fence 1\n', self.prom())  # the tags are read before the API
+
+    def test_series_ends_when_ready_again(self):
+        self.hung_w2(tags=['hold_fence'])
+        fz = self.loop()
+        self.assertEqual(len(self.refusing()), 1)
+        self.w2()
+        self.loop(fz)
+        self.assertEqual(self.refusing(), [])
+        self.assertIn('storage_hold_fence 1\n', self.prom())
+
+    def test_lock_timeout_shows_neither_gauge(self):
+        # The tags were not read in this loop: no hold sample at all, rather than a stale or a guessed one.
+        self.hung_w2(tags=['hold_fence'])
+        fz = self.loop()
+        self.assertIn('storage_hold_fence 1\n', self.prom())
+
+        class Busy:
+            def __enter__(self):
+                raise TimeoutError('/run/lock/storage-lio: held for over 120 s')
+
+            def __exit__(self, *exc):
+                return False
+        with mock.patch.object(host, 'LIO_LOCK', Busy()):
+            self.loop(fz)
+        self.assertNotIn('storage_hold_fence', self.prom())
+        self.assertEqual(self.refusing(), [])
+        self.assertIn('storage_fence_failures_total 1\n', self.prom())
 
 
 if __name__ == '__main__':

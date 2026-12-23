@@ -206,3 +206,59 @@ jobs:
           # CBC has no MAC: a wrong key passes the padding check about 1 time in 256.
           grep -qx 'kind: Config' kubeconfig
           gh secret set KUBECONFIG_RAW --org Starktastic-Homelab --visibility selected --repos apps,terraform < kubeconfig
+
+  # ADR 0017 D28: after every deploy, copy the cluster's storage-fencer-token Secret to the storage VM, so the fencer
+  # can see a rebuilt cluster. No maintenance lock and no /maintenance mount: it writes two files and restarts nothing.
+  # It uses nothing the provision job leaves behind, so a failed run of it can be re-run alone: gh run rerun --job.
+  # No name: other docs and the job list of a run call it fencer-token.
+  fencer-token:
+    needs: provision
+    runs-on: self-hosted
+    timeout-minutes: 20
+    container:
+      # Match validate.yml; Ansible 2.21 fails to import under Python 3.15.
+      image: python:3.14-trixie
+    env:
+      PROXMOX_URL: ${{ secrets.PROXMOX_URL }}
+      PROXMOX_USER: ${{ secrets.PROXMOX_USER }}
+      PROXMOX_TOKEN_ID: ${{ secrets.PROXMOX_TOKEN_ID }}
+      PROXMOX_TOKEN_SECRET: ${{ secrets.PROXMOX_TOKEN_SECRET }}
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Cache Pip Packages
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      - name: Install Ansible and requirements
+        run: pip install -r requirements.txt
+
+      - name: Install Ansible collections
+        run: ansible-galaxy collection install -r requirements.yml --force
+
+      - name: Prepare private connection credentials
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+        run: |
+          umask 077
+          printf '%s\n' "$SSH_PRIVATE_KEY" > private_key.pem
+          printf '%s\n' "$ANSIBLE_VAULT_PASSWORD" > .vault_pass
+
+      # Waits up to 10 minutes for ArgoCD to create the Secret, then fails. A storage VM that is not installed or does
+      # not answer ends green with a WARNING line: the next storage.yml run installs it and copies the token.
+      - name: Copy the storage-fencer token and CA
+        run: |
+          ansible-playbook -i inventory/proxmox.yml \
+            --vault-password-file .vault_pass \
+            --private-key private_key.pem \
+            storage-fencer-token.yml
+
+      - name: Remove private controller credentials
+        if: always()
+        run: rm -f .vault_pass private_key.pem /tmp/storage-vm-*.kubeconfig

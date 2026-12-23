@@ -103,6 +103,10 @@ Changing a contract means changing both sides together; see `../CLAUDE.md`.
   byte). Every deploy installs it and `maintenance_lock.py` from `main` to `/var/lib/homelab-maintenance/bin/` on
   VM300, unless a lock is held. `roles/k3s_common` installs `/usr/local/sbin/cutover-watch.sh` on the masters.
 - → terraform, apps: org secret `KUBECONFIG_RAW` (`handoff` job in `deploy.yml`).
+- ← apps: the `storage-fencer-token` Secret in `democratic-csi`. `roles/storage_vm/tasks/fencer-token.yml` copies its
+  token and CA to `/etc/storage-fencer/` on the storage VM and restarts nothing. Two callers: `storage.yml` (one read;
+  a missing Secret only warns) and the `fencer-token` job of `deploy.yml` (`storage-fencer-token.yml`: no lock, waits
+  up to 10 minutes for the Secret, then fails). A deploy run that is red only in that job: re-run that job alone.
 - ↔ packer: `group_vars/proxmox_hosts/i915_sriov.yml` (driver and kernel pin),
   `.github/workflows/i915-compat.yml`; `scripts/i915_compat.py` and its test match packer's byte for byte.
 - → apps metrics: `argocd.yml` enables the applicationset and notifications metrics Services and

@@ -341,6 +341,7 @@ Resume is in 5.2 (D50(i) steps 4-5, terraform `storage-safe-maintenance.md@main:
 - **Check:** 2.1 shows `NO LOCK`.
 - **Resume (Ben OK):** `gh run rerun <run_id> -R Starktastic-Homelab/ansible` (the whole run). It takes the lock again and runs all of `k3s.yml`. Do not use `--failed` here: if only `handoff` failed it reruns `handoff` alone, and the artifact it needs is kept 1 day (`deploy.yml@main:181`); whether a new attempt can read it is UNVERIFIED.
 - For a dispatched run, send the 3.5 dispatch with its payload instead.
+- **Only the `fencer-token` job is red** (`provision` and `handoff` are green): the deploy is complete and `KUBECONFIG_RAW` is written. That job takes no lock and uses nothing `provision` leaves behind. Resume (Ben OK): re-run that job alone, `gh run rerun <run_id> -R Starktastic-Homelab/ansible --job <job_id>`, with the id from `gh run view <run_id> -R Starktastic-Homelab/ansible --json jobs --jq '.jobs[] | select(.name == "fencer-token") | .databaseId'`. Never re-run the whole run for it: that takes the lock and runs all of `k3s.yml` again. Until the job is green the storage VM keeps the token it had; the next `storage.yml` run copies the new one too. A one-job re-run is UNVERIFIED on this repo: GitHub documents that it runs that job and the jobs that need it, and keeps the results of the earlier jobs.
 
 ### 3.8 Killed by a host reboot
 

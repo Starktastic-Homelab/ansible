@@ -43,43 +43,12 @@
   roles:
     - role: storage_vm
   tasks:
-    - name: Read the storage-fencer token Secret
-      kubernetes.core.k8s_info:
-        kubeconfig: "{{ hostvars[groups['masters'][0]].storage_vm_kubeconfig_path }}"
-        kind: Secret
-        namespace: democratic-csi
-        name: storage-fencer-token
-      delegate_to: localhost
-      become: false
-      register: storage_vm_token_secret
-      no_log: true
-
-    - name: Check that the token Secret is populated
-      ansible.builtin.set_fact:
-        storage_vm_token_ready: >-
-          {{ storage_vm_token_secret.resources | length == 1 and
-             (storage_vm_token_secret.resources[0].data | default({})).keys() | list
-             | intersect(['token', 'ca.crt']) | length == 2 }}
-
-    # A k3s rebuild must never block on it; the next run after the Secret exists copies the new token.
-    - name: Warn that the storage-fencer token Secret is missing
-      ansible.builtin.debug:
-        msg: "WARNING: democratic-csi/storage-fencer-token is missing or not populated; the fencer stays blind."
-      when: not storage_vm_token_ready
-
+    # One read, no wait: a k3s rebuild must never block on the Secret. After a deploy, deploy.yml's fencer-token job
+    # (storage-fencer-token.yml) waits for it and copies the new token through the same tasks.
     - name: Copy the storage-fencer token and CA
-      ansible.builtin.copy:
-        dest: "/etc/storage-fencer/{{ item }}"
-        content: "{{ storage_vm_token_secret.resources[0].data[item] | b64decode }}"
-        owner: root
-        group: root
-        mode: "0600"
-      loop:
-        - token
-        - ca.crt
-      when: storage_vm_token_ready
-      no_log: true
-      notify: Restart storage-fencer
+      ansible.builtin.import_role:
+        name: storage_vm
+        tasks_from: fencer-token.yml
 
     # An include, so a run with the flag off never templates the pve host (proxmox_hosts is in inventory/hosts.yml).
     - name: Copy the storage-backup secrets from pve

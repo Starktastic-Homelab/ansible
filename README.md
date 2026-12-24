@@ -83,10 +83,11 @@ pins. It reads upstream metadata and a short list of releases known to be bad. A
 hardware.
 
 Merging a change to `group_vars/proxmox_hosts/i915_sriov.yml` (the driver version, or the kernel pin that
-Renovate bumps) installs the driver, pins the kernel and reboots the host a minute later, without taking the maintenance lock, so it belongs in a maintenance window. The runner is a
+Renovate bumps) installs the driver, pins the kernel and reboots the host a minute later, so it belongs in a maintenance window. The run takes the maintenance lock before the install
+and keeps it across the reboot, so no deploy or apply starts on a host that is going down. The runner is a
 VM on that host, so the workflow ends before the reboot and cannot see the result. Acceptance is a
-separate run that a person starts: it compares every machine's boot ID with the baseline captured before
-the install, and runs encode probes on every worker. The version policy, the recovery steps and the
+separate run that a person starts: it releases that lock, compares every machine's boot ID with the baseline
+captured before the install, and runs encode probes on every worker. The version policy, the recovery steps and the
 acceptance modes are in [docs/i915-sriov.md](docs/i915-sriov.md).
 
 ### Backups that leave the host
@@ -147,7 +148,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `validate.yml` | pull request, manual | Lint, syntax check and the offline test suites |
 | `i915-compat.yml` | pull request, manual | Checks the host GPU driver pin against the guest pin in packer, and builds the host driver against the pinned kernel; can call `i915-acceptance.yml` |
 | `format.yml` | pull request | Formats YAML and JSON, and commits the result |
-| `i915-sriov-upgrade.yml` | push that changes the host driver or kernel pin, manual | Installs the host GPU driver, pins the kernel, then reboots the host |
+| `i915-sriov-upgrade.yml` | push that changes the host driver or kernel pin, manual | Installs the host GPU driver and pins the kernel under the maintenance lock, then reboots the host with the lock held |
 | `proxmox-backup.yml` | push that changes the backup role, manual | Deploys the host-side backup |
 | `proxmox-guest-startup.yml` | push that changes the startup role, manual | Sets guest boot order and the host's crash behaviour |
 | `proxmox-workflow-dispatch.yml` | push that changes the dispatch role or its vars, manual | Installs the dispatch timers |
@@ -157,7 +158,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `storage-bridge.yml` | push that changes the bridge role or playbook, manual | Adds the storage bridge on the Proxmox host |
 | `storage.yml` | `storage-changed` dispatch from apps, push that changes the storage role or playbooks, hourly, manual or the pve backstop | Reconciles the storage VM against apps' retained-volume inventory under the maintenance lock, then grows attached filesystems |
 | `storage-expiry.yml` | daily, manual or the pve backstop | Deletes removed volumes whose 3-day quarantine has passed, under the maintenance lock |
-| `i915-acceptance.yml` | manual, or called | Proves GPU acceleration works on the running stack or after a reboot |
+| `i915-acceptance.yml` | manual, or called | Proves GPU acceleration works on the running stack or after a reboot; after a reboot it first releases the upgrade's lock |
 | `deploy-preflight.yml` | manual | Read-only check of the deployment token's API visibility and TLS, and of sealed-secret recovery with the external Vault key |
 
 Everything that talks to the host or the cluster runs on the self-hosted runner. `format.yml`, the lint

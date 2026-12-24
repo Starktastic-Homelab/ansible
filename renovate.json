@@ -42,7 +42,7 @@
       "automerge": false,
       "versioning": "loose",
       "prBodyNotes": [
-        "**Merging reboots the Proxmox host**, and with it every VM including the runner (VM300). `group_vars/proxmox_hosts/**` is path-ignored by `deploy.yml`, so no k3s deploy runs; `i915-sriov-upgrade.yml` installs the driver on push to `main` and schedules the reboot. Merge only in a maintenance window, after `i915-compat` has passed, and change `i915_sriov_pinned_kernel` and the host CCS param with it if needed (docs/i915-sriov.md)."
+        "**Merging reboots the Proxmox host**, and with it every VM including the runner (VM300). `group_vars/proxmox_hosts/**` is path-ignored by `deploy.yml`, so no k3s deploy runs; `i915-sriov-upgrade.yml` installs the driver on push to `main` and schedules the reboot. That run takes the maintenance lock and keeps it across the reboot: start `i915-acceptance.yml` in post-reboot mode afterwards, which releases it; until then deploys and terraform applies fail at acquire. Merge only in a maintenance window, after `i915-compat` has passed, and change `i915_sriov_pinned_kernel` and the host CCS param with it if needed (docs/i915-sriov.md)."
       ]
     },
     {

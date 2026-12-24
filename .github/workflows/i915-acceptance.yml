@@ -39,10 +39,13 @@ jobs:
     runs-on: self-hosted
     container:
       image: python:3.14-trixie
+      volumes:
+        - /var/lib/homelab-maintenance:/maintenance
     defaults:
       run:
         shell: bash
     env:
+      HOMELAB_RUNNER_INSTANCE: cc1aeeb7-4827-466c-9d4b-5dc6c881f193
       PROXMOX_URL: ${{ secrets.PROXMOX_URL }}
       PROXMOX_USER: ${{ secrets.PROXMOX_USER }}
       PROXMOX_TOKEN_ID: ${{ secrets.PROXMOX_TOKEN_ID }}
@@ -53,6 +56,15 @@ jobs:
     steps:
       - name: Checkout validation code
         uses: actions/checkout@v7.0.1
+
+      - name: Checkout reviewed maintenance helper
+        if: inputs.mode == 'post-reboot' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@v7
+        with:
+          repository: Starktastic-Homelab/ansible
+          ref: main
+          path: maintenance-helper
+          persist-credentials: false
 
       - name: Validate the requested acceptance scope
         run: |
@@ -114,6 +126,48 @@ jobs:
               "run_id": run["id"], "head_sha": run["head_sha"], "run_attempt": run["run_attempt"]
           }, indent=2))
           print(f"Verified installation run {run['id']} at {run['head_sha']}.")
+          PY
+
+      # The installation run kept the lock across its reboot. Only that run's own record is released here, before
+      # the probes, so a failed probe leaves no lock behind. The nonce goes to the helper's environment only.
+      - name: Release the installation's maintenance lock
+        if: inputs.mode == 'post-reboot' && github.ref == 'refs/heads/main'
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from datetime import datetime
+          from pathlib import Path
+
+          root = Path("/maintenance")
+          source = json.loads(Path("artifacts/deployment/source-run.json").read_text())
+          owner = f"{os.environ['GITHUB_REPOSITORY']}/{source['run_id']}/{source['run_attempt']}"
+          try:
+              record = json.loads((root / "operation.json").read_text())
+          except FileNotFoundError:
+              print("::notice::No maintenance lock is held; nothing to release")
+              raise SystemExit(0)
+          if record.get("owner") != owner or record.get("operation") != "ansible-i915-upgrade":
+              print("::warning::The maintenance lock is not this installation run's; it stays held")
+              raise SystemExit(0)
+          nonce = record.get("nonce")
+          if not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{64}", nonce):
+              raise SystemExit("Corrupt maintenance record; inspect manually without clearing it")
+          # The container shares VM300's kernel, and VM300 goes down with the host: a boot older than the record
+          # means the reboot that the installation scheduled has not happened yet.
+          stat = Path("/proc/stat").read_text().splitlines()
+          boot = next(int(line.split()[1]) for line in stat if line.startswith("btime "))
+          if boot <= datetime.fromisoformat(record["created_at"]).timestamp():
+              print("::warning::The runner has not booted since the lock was taken; the lock stays held")
+              raise SystemExit(0)
+          subprocess.run(
+              [sys.executable, "maintenance-helper/scripts/maintenance_lock.py", "release", "--root", str(root)],
+              env={**os.environ, "MAINTENANCE_OWNER": owner, "MAINTENANCE_NONCE": nonce}, check=True,
+          )
+          print(f"Released the maintenance lock of installation run {source['run_id']}.")
           PY
 
       - name: Fetch the installation's pre-change evidence

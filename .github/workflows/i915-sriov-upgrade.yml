@@ -17,10 +17,16 @@ on:
 jobs:
   upgrade-driver:
     name: Install i915 SR-IOV and schedule required reboot
+    # Only main's code runs with these secrets and the lock mount: a dispatch of a stale branch is refused.
+    if: github.ref == 'refs/heads/main'
     runs-on: self-hosted
     container:
       image: python:3.14-trixie
+      volumes:
+        - /var/lib/homelab-maintenance:/maintenance
     env:
+      HOMELAB_RUNNER_INSTANCE: cc1aeeb7-4827-466c-9d4b-5dc6c881f193
+      MAINTENANCE_OWNER: ${{ github.repository }}/${{ github.run_id }}/${{ github.run_attempt }}
       PROXMOX_URL: ${{ secrets.PROXMOX_URL }}
       PROXMOX_USER: ${{ secrets.PROXMOX_USER }}
       PROXMOX_TOKEN_ID: ${{ secrets.PROXMOX_TOKEN_ID }}
@@ -29,6 +35,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Checkout reviewed maintenance helper
+        uses: actions/checkout@v7
+        with:
+          repository: Starktastic-Homelab/ansible
+          ref: main
+          path: maintenance-helper
+          persist-credentials: false
 
       - name: Cache Pip Packages
         uses: actions/cache@v6.1.0
@@ -94,13 +108,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # The lock is taken before the first host change. A held lock fails this step and nothing is installed.
+      - name: Acquire external maintenance ownership
+        run: python3 maintenance-helper/scripts/maintenance_lock.py acquire --operation ansible-i915-upgrade --github-env
+
       - name: Run i915 SR-IOV upgrade playbook
         run: |
+          python3 maintenance-helper/scripts/maintenance_lock.py verify
+          rm -f i915-reboot-scheduled
           VERSION=$(python3 -c 'import json; print(json.load(open("target.json"))["i915_acceptance_expected"]["host_version"])')
           ansible-playbook -i inventory/hosts.yml \
             --vault-password-file .vault_pass \
             -e "i915_sriov_version=$VERSION" \
+            -e "i915_sriov_reboot_marker=$GITHUB_WORKSPACE/i915-reboot-scheduled" \
             i915-sriov.yml
+
+      # No `if`: a failed play keeps the lock. A scheduled reboot keeps it too, so nothing starts on a host that is going down.
+      - name: Release ownership unless the host reboots
+        run: |
+          if [ -e i915-reboot-scheduled ]; then
+            echo "::notice::The host reboots in a minute. The maintenance lock stays held; post-reboot i915-acceptance.yml releases it."
+          else
+            python3 maintenance-helper/scripts/maintenance_lock.py release
+          fi
 
       - name: State the installation-only result
         run: |
@@ -112,8 +142,12 @@ jobs:
             echo "After recovery, run i915-acceptance.yml in post-reboot mode with installation_run_id=${GITHUB_RUN_ID}."
             echo "The validator requires fresh host/node boots, exact loaded versions, and H.264/HEVC/HDR hardware probes on every worker."
             echo "A no-op installation without a reboot can only receive current-stack diagnostics, not fresh-boot acceptance."
+            if [ -e i915-reboot-scheduled ]; then
+              echo
+              echo "The maintenance lock (ansible-i915-upgrade) stays held across the reboot. That post-reboot run releases it; until then deploys and applies fail at acquire."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove private controller credentials
         if: always()
-        run: rm -f .vault_pass private_key.pem target.json
+        run: rm -f .vault_pass private_key.pem target.json i915-reboot-scheduled

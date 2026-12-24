@@ -17,6 +17,18 @@
   changed_when: true
   listen: kernel pinned
 
+# i915-sriov-upgrade.yml names this file on the runner. While it exists the
+# workflow keeps the maintenance lock across the reboot.
+- name: Mark the scheduled reboot for the workflow
+  ansible.builtin.file:
+    path: "{{ i915_sriov_reboot_marker }}"
+    state: touch
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+  when: i915_sriov_reboot_marker | default('') | length > 0
+  listen: reboot required
+
 - name: Reboot host
   # The GitHub Actions runner that drives this play lives on this Proxmox
   # node, so ansible.builtin.reboot cannot be used here: waiting for the host

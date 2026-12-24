@@ -1,0 +1,49 @@
+---
+# The fencer's Kubernetes credential (ADR 0017 D28), for storage.yml and for deploy.yml's fencer-token job
+# (storage-fencer-token.yml). Needs the masters[0] kubeconfig fact (kubeconfig.yml) and /etc/storage-fencer (main.yml).
+# Nothing here notifies a handler: the fencer reads both files on every request (kube.py), so a new token needs no
+# storage-fencer restart.
+# storage_vm_token_wait_retries is 0 in storage.yml: one read, and until is not enforced, so a missing Secret only warns
+# and a k3s rebuild never blocks on it. The deploy job sets 40: it waits for ArgoCD to create the Secret, then fails.
+- name: Read the storage-fencer token Secret
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ hostvars[groups['masters'][0]].storage_vm_kubeconfig_path }}"
+    kind: Secret
+    namespace: democratic-csi
+    name: storage-fencer-token
+  delegate_to: localhost
+  become: false
+  register: storage_vm_token_secret
+  no_log: true
+  # default([]): a read that failed has no resources key, and that must retry, not end as a template error.
+  until: >-
+    storage_vm_token_secret.resources | default([]) | length == 1 and
+      (storage_vm_token_secret.resources[0].data | default({})).keys() | list
+      | intersect(['token', 'ca.crt']) | length == 2
+  retries: "{{ storage_vm_token_wait_retries }}"
+  delay: 15
+
+- name: Check that the token Secret is populated
+  ansible.builtin.set_fact:
+    storage_vm_token_ready: >-
+      {{ storage_vm_token_secret.resources | length == 1 and
+         (storage_vm_token_secret.resources[0].data | default({})).keys() | list
+         | intersect(['token', 'ca.crt']) | length == 2 }}
+
+- name: Warn that the storage-fencer token Secret is missing
+  ansible.builtin.debug:
+    msg: "WARNING: democratic-csi/storage-fencer-token is missing or not populated; the fencer stays blind."
+  when: not storage_vm_token_ready
+
+- name: Copy the storage-fencer token and CA
+  ansible.builtin.copy:
+    dest: "/etc/storage-fencer/{{ item }}"
+    content: "{{ storage_vm_token_secret.resources[0].data[item] | b64decode }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - token
+    - ca.crt
+  when: storage_vm_token_ready
+  no_log: true

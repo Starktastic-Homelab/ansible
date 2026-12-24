@@ -148,7 +148,7 @@ class LabGuardTests(unittest.TestCase):
 
     def test_lab_guard(self):
         for name in ('k3s.yml', 'storage.yml', 'storage-expiry.yml', 'storage-dry-run.yml', 'storage-host-metrics.yml',
-                     'storage-preflight.yml'):
+                     'storage-preflight.yml', 'storage-fencer-token.yml'):
             first = plays(name)[0]
             self.assertEqual(first['name'], 'Lab guard', name)
             self.assertEqual((first['hosts'], first['gather_facts'], first['any_errors_fatal'], first['tags']),
@@ -686,18 +686,37 @@ class StoragePlaybookTests(unittest.TestCase):
         self.assertEqual(apply[:2], ['/usr/local/sbin/storage-reconcile', 'apply'])
         self.assertNotIn('--dry-run', apply)
 
-    def test_token_copy_no_log_and_restarts_only_fencer(self):
-        tasks = plays('storage.yml')[4]['tasks']
+    def test_token_copy_no_log_waits_and_restarts_nothing(self):
+        # One tasks file for storage.yml and for deploy's fencer-token job (storage-fencer-token.yml).
+        tasks = role_tasks('fencer-token')
+        self.assertEqual([t['name'] for t in tasks],
+                         ['Read the storage-fencer token Secret', 'Check that the token Secret is populated',
+                          'Warn that the storage-fencer token Secret is missing', 'Copy the storage-fencer token and CA'])
+        entry = by_name(plays('storage.yml')[4]['tasks'], 'Copy the storage-fencer token and CA')
+        # No vars and no when: storage.yml reads once, and a missing Secret only warns (a k3s rebuild never blocks on it).
+        self.assertEqual(entry, {'name': 'Copy the storage-fencer token and CA',
+                                 'ansible.builtin.import_role': {'name': 'storage_vm', 'tasks_from': 'fencer-token.yml'}})
+        self.assertEqual(load(ROLE / 'defaults/main.yml')['storage_vm_token_wait_retries'], 0)
         read = by_name(tasks, 'Read the storage-fencer token Secret')
         k8s = read['kubernetes.core.k8s_info']
         self.assertEqual((k8s['kind'], k8s['namespace'], k8s['name']), ('Secret', 'democratic-csi', 'storage-fencer-token'))
         self.assertEqual((read['no_log'], read['delegate_to'], read['become']), (True, 'localhost', False))
+        self.assertEqual((read['retries'], read['delay']), ('{{ storage_vm_token_wait_retries }}', 15))
+        def found(secret):
+            return Templar(variables={'storage_vm_token_secret': secret}).evaluate_conditional(read['until'])
+        self.assertFalse(found({'failed': True, 'msg': 'the API did not answer'}))  # no resources key: retry, never an error
+        self.assertFalse(found({'resources': []}))
+        self.assertFalse(found({'resources': [{'data': {'ca.crt': 'Yw=='}}]}))
+        self.assertTrue(found({'resources': [{'data': {'token': 'dA==', 'ca.crt': 'Yw=='}}]}))
         copy = by_name(tasks, 'Copy the storage-fencer token and CA')
         self.assertTrue(copy['no_log'])
         self.assertEqual(copy['loop'], ['token', 'ca.crt'])
         self.assertEqual(module(copy, 'copy')['dest'], '/etc/storage-fencer/{{ item }}')
         self.assertEqual(module(copy, 'copy')['mode'], '0600')
-        self.assertEqual(copy['notify'], 'Restart storage-fencer')
+        # The fencer reads both files on every request (kube.py), so the copy notifies nothing (ADR 0017 D28).
+        for t in tasks:
+            self.assertNotIn('notify', t, t['name'])
+        self.assertNotIn('Restart storage-fencer', (ROOT / 'storage.yml').read_text())
         warn = by_name(tasks, 'Warn that the storage-fencer token Secret is missing')
         self.assertIn('debug', str(list(warn)))
         self.assertEqual((copy['when'], warn['when']), ('storage_vm_token_ready', 'not storage_vm_token_ready'))
@@ -1106,11 +1125,129 @@ class SharedPlayTests(unittest.TestCase):
         self.assertNotIn('lock-verify', text)
         self.assertNotIn('maintenance_lock', text)
 
+    def test_fencer_token_playbook_takes_no_lock_and_always_cleans_up(self):
+        # deploy.yml's fencer-token job (ADR 0017 D28): two file copies, so no lock, no inventory fetch and no role run.
+        self.assertEqual(imported(load(ROOT / 'storage-fencer-token.yml')[0]), 'storage-play-lab-guard.yml')
+        ps = plays('storage-fencer-token.yml')
+        self.assertEqual([p['hosts'] for p in ps], ['all', 'masters[0]', 'storage'])
+        self.assertEqual(ps[1], next(p for p in plays('storage.yml') if p['name'] == 'Write a private kubeconfig'))
+        play = ps[2]
+        self.assertEqual((play['become'], play['gather_facts']), (True, False))
+        # An unreachable (booting) storage VM must end green with the warning: no any_errors_fatal, as in the preflight.
+        for key in ('any_errors_fatal', 'roles', 'pre_tasks', 'handlers'):
+            self.assertNotIn(key, play)
+        check, warn, block = play['tasks']
+        self.assertEqual(module(check, 'import_role'), {'name': 'storage_vm', 'tasks_from': 'installed-check.yml'})
+        self.assertIn('debug', str(list(warn)))
+        self.assertEqual(warn['when'], 'not storage_vm_installed | bool')
+        # The condition sits on the import: on the block it would skip always too, and the kubeconfig would stay.
+        self.assertNotIn('when', block)
+        wait, = block['block']
+        self.assertEqual(module(wait, 'import_role'), {'name': 'storage_vm', 'tasks_from': 'fencer-token.yml'})
+        self.assertEqual(wait['when'], 'storage_vm_installed | bool')
+        # 40 more reads, 15 s apart: 10 minutes for ArgoCD to sync the Secret after a rebuild, then the job fails.
+        self.assertEqual(wait['vars'], {'storage_vm_token_wait_retries': 40})
+        self.assertEqual(40 * by_name(role_tasks('fencer-token'), 'Read the storage-fencer token Secret')['delay'], 600)
+        clean, = block['always']
+        self.assertEqual(module(clean, 'file'), {'path': "{{ hostvars[groups['masters'][0]].storage_vm_kubeconfig_path }}",
+                                                'state': 'absent'})
+        self.assertEqual((clean['delegate_to'], clean['become']), ('localhost', False))
+        text = (ROOT / 'storage-fencer-token.yml').read_text()
+        for word in ('lock-verify', 'maintenance_lock', 'fetch-inventory', 'notify'):
+            self.assertNotIn(word, text)
+
+    @unittest.skipUnless(shutil.which('ansible-playbook', path=str(Path(sys.executable).parent)) or
+                         shutil.which('ansible-playbook'), 'ansible-playbook is not installed')
+    def test_fencer_token_waits_in_the_deploy_job_and_only_warns_in_the_reconcile(self):
+        # The copy play of storage-fencer-token.yml, storage.yml's import and fencer-token.yml run as they are, but for:
+        # the k8s_info module (a stand-in answers read n with entry n of the JSON list in the file named as its kubeconfig,
+        # then with the last entry), the 15 s delay, the copy's root-owned destination, and become (off, by a variable).
+        exe = shutil.which('ansible-playbook', path=str(Path(sys.executable).parent)) or shutil.which('ansible-playbook')
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        role = d / 'roles/storage_vm'
+        (role / 'tasks').mkdir(parents=True)
+        (role / 'defaults').mkdir()
+        (d / 'etc').mkdir()
+        shutil.copy(ROLE / 'defaults/main.yml', role / 'defaults')
+        shutil.copy(ROLE / 'tasks/installed-check.yml', role / 'tasks')
+        fixture = role_tasks('fencer-token')
+        by_name(fixture, 'Read the storage-fencer token Secret')['delay'] = 0
+        copy = by_name(fixture, 'Copy the storage-fencer token and CA')
+        copy['ansible.builtin.copy'] = {'dest': f'{d}/etc/{{{{ item }}}}', 'content': module(copy, 'copy')['content'],
+                                        'mode': module(copy, 'copy')['mode']}
+        (role / 'tasks/fencer-token.yml').write_text(json.dumps(fixture))
+        fake = d / 'collections/ansible_collections/kubernetes/core/plugins/modules'
+        fake.mkdir(parents=True)
+        (fake / 'k8s_info.py').write_text(
+            '#!/usr/bin/python\nimport json\nfrom ansible.module_utils.basic import AnsibleModule\n'
+            "m = AnsibleModule(argument_spec={k: {} for k in ('kubeconfig', 'kind', 'namespace', 'name')})\n"
+            "with open(m.params['kubeconfig'] + '.reads', 'a') as f:\n    f.write('r')\n    n = f.tell()\n"
+            "with open(m.params['kubeconfig']) as f:\n    answers = json.load(f)\n"
+            "m.exit_json(resources=answers[min(n, len(answers)) - 1])\n")
+        kubeconfig = d / 'kubeconfig'  # the stand-in module's answer; the play's always removes it as the kubeconfig
+        reads = d / 'kubeconfig.reads'  # one byte per read of the Secret
+        (d / 'inventory.json').write_text(json.dumps({'all': {
+            'hosts': {'storage-01': {}, 'master': {'storage_vm_kubeconfig_path': str(kubeconfig)}},
+            'children': {'storage': {'hosts': {'storage-01': {}}}, 'masters': {'hosts': {'master': {}}}},
+            'vars': {'ansible_connection': 'local', 'ansible_python_interpreter': sys.executable, 'ansible_become': False}}}))
+        (d / 'deploy.yml').write_text(json.dumps([plays('storage-fencer-token.yml')[2]]))
+        entry = by_name(plays('storage.yml')[4]['tasks'], 'Copy the storage-fencer token and CA')
+        (d / 'reconcile.yml').write_text(json.dumps([{'name': 'Reconcile', 'hosts': 'storage', 'gather_facts': False,
+                                                      'tasks': [entry]}]))
+        token = 'sentinel-token'
+        found = [{'data': {k: base64.b64encode(v.encode()).decode() for k, v in (('token', token), ('ca.crt', 'ca'))}}]
+
+        def run(play, answers, *args):
+            kubeconfig.write_text(json.dumps(answers))
+            reads.write_text('')
+            env = dict(os.environ, ANSIBLE_CONFIG=str(d / 'none.cfg'), ANSIBLE_ROLES_PATH=str(d / 'roles'),
+                       ANSIBLE_COLLECTIONS_PATH=str(d / 'collections'))
+            return subprocess.run([exe, '-i', str(d / 'inventory.json'), *args, str(d / play)], capture_output=True,
+                                  text=True, env=env, timeout=300, cwd=d)  # 41 module runs in one of them
+
+        def copied(got):  # the two status words under the copy task's header
+            lines = got.stdout.split('TASK [storage_vm : Copy the storage-fencer token and CA]')[1].splitlines()
+            return [line.split(':')[0] for line in lines[1:3]]
+
+        installed = ('-e', '{"storage_vm_installed": true}')  # extra vars win over the installed check's set_fact
+        with self.subTest('the reconcile reads once: a missing Secret only warns'):
+            got = run('reconcile.yml', [[]])
+            self.assertEqual(got.returncode, 0, got.stdout[-3000:] + got.stderr[-2000:])
+            self.assertIn('WARNING: democratic-csi/storage-fencer-token is missing', got.stdout)
+            self.assertEqual(len(reads.read_text()), 1)
+        with self.subTest('the deploy job: a storage VM that is not installed ends green, kubeconfig removed'):
+            got = run('deploy.yml', [found])
+            self.assertEqual(got.returncode, 0, got.stdout[-3000:] + got.stderr[-2000:])
+            self.assertIn('WARNING: the storage VM is not installed', got.stdout)
+            self.assertEqual(len(reads.read_text()), 0)
+            self.assertFalse(kubeconfig.exists())
+        with self.subTest('the deploy job: no Secret after 40 retries fails, kubeconfig removed'):
+            got = run('deploy.yml', [[]], *installed)
+            self.assertEqual(got.returncode, 2, got.stdout[-3000:] + got.stderr[-2000:])
+            self.assertEqual(len(reads.read_text()), 41)  # 40 waits of 15 s between them: 10 minutes
+            self.assertFalse(kubeconfig.exists())
+            self.assertEqual(os.listdir(d / 'etc'), [])  # nothing was copied in any run so far
+        with self.subTest('the deploy job: the Secret appears on the third read and is copied, private, never printed'):
+            got = run('deploy.yml', [[], [{'data': {}}], found], '-v', *installed)
+            self.assertEqual(got.returncode, 0, got.stdout[-3000:] + got.stderr[-2000:])
+            self.assertEqual(len(reads.read_text()), 3)
+            self.assertEqual({f: (d / 'etc' / f).read_text() for f in os.listdir(d / 'etc')}, {'token': token, 'ca.crt': 'ca'})
+            self.assertEqual({(d / 'etc' / f).stat().st_mode & 0o777 for f in ('token', 'ca.crt')}, {0o600})
+            self.assertEqual(copied(got), ['changed', 'changed'])
+            for secret in (token, found[0]['data']['token']):
+                self.assertNotIn(secret, got.stdout + got.stderr)
+            self.assertFalse(kubeconfig.exists())
+        with self.subTest('the deploy job: an unchanged Secret rewrites nothing'):
+            got = run('deploy.yml', [found], *installed)
+            self.assertEqual((got.returncode, copied(got)), (0, ['ok', 'ok']), got.stdout[-3000:] + got.stderr[-2000:])
+
     def test_storage_playbooks_share_plays(self):
-        # storage-host-metrics.yml reconciles nothing, so it fetches no inventory (test_host_metrics_playbook_takes_no_lock).
-        self.assertEqual(TOP_PLAYBOOKS, ['storage-dry-run.yml', 'storage-expiry.yml', 'storage-host-metrics.yml',
-                                         'storage-preflight.yml', 'storage.yml'])
-        for name in (n for n in TOP_PLAYBOOKS if n != 'storage-host-metrics.yml'):
+        # storage-host-metrics.yml reconciles nothing, so it fetches no inventory (test_host_metrics_playbook_takes_no_lock);
+        # nor does storage-fencer-token.yml (test_fencer_token_playbook_takes_no_lock_and_always_cleans_up).
+        self.assertEqual(TOP_PLAYBOOKS, ['storage-dry-run.yml', 'storage-expiry.yml', 'storage-fencer-token.yml',
+                                         'storage-host-metrics.yml', 'storage-preflight.yml', 'storage.yml'])
+        for name in (n for n in TOP_PLAYBOOKS if n not in ('storage-host-metrics.yml', 'storage-fencer-token.yml')):
             raw = load(ROOT / name)
             self.assertEqual(imported(raw[0]), 'storage-play-lab-guard.yml', name)
             self.assertIn('storage-play-fetch-inventory.yml', [imported(p) for p in raw], name)

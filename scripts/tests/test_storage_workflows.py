@@ -718,8 +718,38 @@ class WorkflowTests(unittest.TestCase):
                      'scripts/tests/test_storage_workflows.py', 'storage-host-metrics.yml', 'storage-preflight.yml',
                      'scripts/tests/test_storage_vm_role.py', 'scripts/tests/test_storage_reconcile.py'):
             self.assertIn(path, ignored)
-        for path in ('roles/k3s_common/**', 'k3s.yml', 'tasks/lab-guard.yml', 'scripts/tests/test_storage_fencer.py'):
+        for path in ('roles/k3s_common/**', 'k3s.yml', 'tasks/lab-guard.yml', 'scripts/tests/test_storage_fencer.py',
+                     'storage-fencer-token.yml'):
             self.assertNotIn(path, ignored)
+        # deploy's own playbook (job fencer-token): a change to it must start a deploy, so no ignore glob may match it.
+        self.assertFalse([g for g in ignored if fnmatch.fnmatch('storage-fencer-token.yml', g)])
+
+    def test_deploy_copies_the_fencer_token_after_provision_without_the_lock(self):
+        jobs = workflow('deploy.yml')['jobs']
+        # The job list of a deploy run by display name: runbooks and people read a run's jobs by these names.
+        self.assertEqual([(key, job.get('name', key)) for key, job in jobs.items()],
+                         [('provision', 'Apply Configuration'), ('handoff', 'Push kubeconfig to org secret'),
+                          ('fencer-token', 'fencer-token')])
+        job, provision = jobs['fencer-token'], jobs['provision']
+        self.assertEqual((job['needs'], job['runs-on'], job['timeout-minutes']), ('provision', 'self-hosted', 20))
+        self.assertEqual(jobs['handoff']['needs'], 'provision')  # the kubeconfig hand-over never waits for the token
+        # No lock: the lock state is not mounted, the helper is not checked out, and no step names it.
+        self.assertEqual(job['container'], {'image': provision['container']['image']})
+        self.assertEqual(sorted(job['env']), ['PROXMOX_TOKEN_ID', 'PROXMOX_TOKEN_SECRET', 'PROXMOX_URL', 'PROXMOX_USER'])
+        # It reads no output and no artifact of provision, so the job can be re-run alone (gh run rerun --job).
+        for word in ('maintenance', 'needs.', 'artifact', '.kube/'):
+            self.assertNotIn(word, json.dumps(job['steps']))
+        *setup, run, clean = job['steps']
+        for step in setup:  # the same pins as provision, so one bump moves both
+            self.assertIn(step, provision['steps'])
+        self.assertEqual([s.get('name', s.get('uses')) for s in setup],
+                         ['actions/checkout@v7.0.1', 'Cache Pip Packages', 'Install Ansible and requirements',
+                          'Install Ansible collections', 'Prepare private connection credentials'])
+        self.assertEqual(run['run'].replace('\\\n', ' ').split(),
+                         ['ansible-playbook', '-i', 'inventory/proxmox.yml', '--vault-password-file', '.vault_pass',
+                          '--private-key', 'private_key.pem', 'storage-fencer-token.yml'])
+        self.assertEqual(clean['if'], 'always()')
+        self.assertIn('/tmp/storage-vm-*.kubeconfig', clean['run'])  # roles/storage_vm/tasks/kubeconfig.yml's temp file
 
 
 if __name__ == '__main__':

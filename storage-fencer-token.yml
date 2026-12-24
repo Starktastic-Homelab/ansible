@@ -1,0 +1,54 @@
+---
+# deploy.yml's fencer-token job (ADR 0017 D28): after every deploy, copy the cluster's storage-fencer-token Secret
+# (token and CA) to the storage VM, so the fencer can see a rebuilt cluster without waiting for a storage.yml run. It
+# takes no maintenance lock: it writes two files and changes no volume, target or service. A rebuilt cluster has the
+# Secret only once ArgoCD has synced democratic-csi, so the read waits up to 10 minutes and then fails the job.
+# A storage VM that is not installed or does not answer (recreated, still booting) ends green with a warning:
+# storage.yml is the run that installs it, and it copies the token itself.
+# Lab: ansible-playbook -i <lab>/inventory.yml -e @<lab>/vars.yml storage-fencer-token.yml
+- name: Import the lab guard
+  ansible.builtin.import_playbook: storage-play-lab-guard.yml
+
+- name: Write a private kubeconfig
+  hosts: masters[0]
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Read and rewrite the control-plane kubeconfig
+      ansible.builtin.import_role:
+        name: storage_vm
+        tasks_from: kubeconfig.yml
+
+# No any_errors_fatal: an unreachable storage VM (still booting) records false instead of ending the run.
+- name: Copy the storage-fencer token to the storage VM
+  hosts: storage
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Look for the wrapper and config.json
+      ansible.builtin.import_role:
+        name: storage_vm
+        tasks_from: installed-check.yml
+
+    - name: Warn that the storage VM is not installed
+      ansible.builtin.debug:
+        msg: "WARNING: the storage VM is not installed or does not answer; the next storage.yml run copies the token."
+      when: not storage_vm_installed | bool
+
+    # The condition is on the import, not on the block: always must remove the kubeconfig on every path.
+    - name: Copy the token and remove the kubeconfig
+      block:
+        - name: Wait for the Secret and copy the token and CA
+          ansible.builtin.import_role:
+            name: storage_vm
+            tasks_from: fencer-token.yml
+          vars:
+            storage_vm_token_wait_retries: 40
+          when: storage_vm_installed | bool
+      always:
+        - name: Remove the kubeconfig
+          ansible.builtin.file:
+            path: "{{ hostvars[groups['masters'][0]].storage_vm_kubeconfig_path }}"
+            state: absent
+          delegate_to: localhost
+          become: false

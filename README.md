@@ -33,13 +33,18 @@ secret `KUBECONFIG_RAW` for terraform and apps. The
 ### One deploy, from trigger to hand-off
 
 <p align="center">
-  <img src="docs/diagrams/deploy-flow.svg" alt="One run of deploy.yml: three triggers start job provision on the self-hosted runner, which takes the maintenance lock, runs the ten plays of k3s.yml, releases the lock and uploads an encrypted kubeconfig; job handoff on a GitHub-hosted runner writes KUBECONFIG_RAW for terraform and apps. A second row lists what play 10 does, ending at the Argo CD root app.">
+  <img src="docs/diagrams/deploy-flow.svg" alt="One run of deploy.yml: three triggers start job provision on the self-hosted runner, which takes the maintenance lock, runs the ten plays of k3s.yml, releases the lock and uploads an encrypted kubeconfig; job handoff on a GitHub-hosted runner writes KUBECONFIG_RAW for terraform and apps; job fencer-token, also after provision, copies the storage-fencer token and CA to the storage VM from the self-hosted runner without the lock. A second row lists what play 10 does, ending at the Argo CD root app.">
 </p>
 
-`deploy.yml` has two jobs. `provision` runs on the self-hosted runner, a VM on the Proxmox host that can
+`deploy.yml` has three jobs. `provision` runs on the self-hosted runner, a VM on the Proxmox host that can
 reach the nodes over SSH. `handoff` runs on a GitHub-hosted runner, so the token that writes organization
 secrets never touches the self-hosted machine. The kubeconfig crosses between them encrypted, because
 anyone can download the artifacts of a public repository.
+
+The third job, `fencer-token`, runs on the self-hosted runner after `provision`. It copies the cluster's
+`storage-fencer-token` Secret (token and CA) to the storage VM, so the storage fencer can see a rebuilt
+cluster. It takes no maintenance lock and restarts nothing. It waits up to 10 minutes for the Secret and
+then fails; a storage VM that is not installed yet only gets a warning.
 
 - **One lock for applies and deploys.** `scripts/maintenance_lock.py` records the owner on the runner's disk,
   and terraform's apply takes the same lock. A deploy releases it only after the playbook succeeds, so a

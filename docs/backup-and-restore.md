@@ -135,6 +135,12 @@ the off-site-only DR known gaps.
 - **Flags in `health` (when the local repository is on):** every inventory id (apps `main` from the `/usbbk/git`
   mirror, refreshed by the 04:30 run) whose newest `storage-01` snapshot of `/srv/bk/<vg>/<id>` is missing or older
   than 8 h. There is no grace for a new id: it is flagged until its first storage-01 run.
+- **Flags in `health` (always):** every guest that has `onboot` set and is not running
+  (`guest <vmid> (<name>) has onboot set and is <status>`; a locked guest is flagged too, a template is not), and a
+  `qm list` that fails (`guest check failed: …`). The check runs before the pool checks, so a dead backup pool does
+  not hide a stopped guest. It is skipped while `homelab-guest-autostart.service` still waits for storage after a
+  boot (up to 30 min; role `proxmox_guest_startup`). `health` runs on the hour, so a planned stop of an onboot guest
+  that crosses `:00` sends one `pve-health` email: keep such stops inside `:12` to `:50`.
 
 ### Alerting
 
@@ -155,7 +161,7 @@ role `proxmox_node_exporter`), and apps `services/operations/kube-prometheus-sta
 |---|---|---|---|
 | `pve-backup` | `homelab-backup backup` | 1 d | 6 h |
 | `pve-backup-maint` | `homelab-backup maint` | 7 d | 1 d |
-| `pve-health` | `homelab-backup health`: pools, replica age, recent crash records, retained freshness (when enabled) | 1 h | 2 h |
+| `pve-health` | `homelab-backup health`: pools, replica age, recent crash records, onboot guests not running, retained freshness (when enabled) | 1 h | 2 h |
 | `alertmanager-watchdog` | Alertmanager's `Watchdog` (apps repo), about every 2 min | 5 min | 5 min |
 
 The last one is the dead-man's switch for in-cluster alerting. TrueNAS replication failures arrive as TrueNAS

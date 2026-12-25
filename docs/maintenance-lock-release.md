@@ -26,7 +26,7 @@ Precedent: one failed-run lock has been released by hand. That was ansible deplo
 
 Use it when all of these are true:
 - `/var/lib/homelab-maintenance/operation.json` exists on VM300.
-- Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Four workflows set this: terraform `apply.yml@main:116`, and ansible `deploy.yml@main:85`, `storage.yml@main:77` (when its `held_lock_owner` input is empty) and `storage-expiry.yml@main:40`. An ansible owner alone does not say which of the three ansible workflows holds the lock; the `operation` value (2.1) and the run's workflow name do. The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
+- Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Five workflows set this: terraform `apply.yml@main:116`, and ansible `deploy.yml@main:85`, `storage.yml@main:77` (when its `held_lock_owner` input is empty), `storage-expiry.yml@main:40` and `i915-sriov-upgrade.yml@main:29`. An ansible owner alone does not say which of the four ansible workflows holds the lock; the `operation` value (2.1) and the run's workflow name do. The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
 - Its `stage` is `acquired`, `applying` or `recovering`. Those are the only stages CI writes (`maintenance_lock.py:135`; `maintenance_apply.py@main:146,150`). `held` means a person took it over: stop and find out who, unless your own `held-by-me` marker (4.4) is there.
 - That run attempt has ended (failed or cancelled), and no process of it is left on VM300 (2.3).
 
@@ -70,11 +70,12 @@ sudo python3 -I -c 'import json; d=json.load(open("/var/lib/homelab-maintenance/
 ```
 
 Write down `owner`, `operation`, `stage` and `created_at` (UTC, written at acquire, `maintenance_lock.py:137`).
-- `operation` picks the section. CI writes seven values:
+- `operation` picks the section. CI writes eight values:
   - `ansible-deploy` (`deploy.yml@main:152`): 3.6 and 3.7.
   - `terraform-normal`, `terraform-drain` or `terraform-destroy` (the k3s call, terraform `maintenance_apply.py@main:51`): 3.2 to 3.4. A `terraform-normal` lock can come from a run that drained: look for the D41 notice in its log (3.1).
   - `terraform-storage-normal` (the storage-root call of the same apply job: the same line, with `--chdir storage` from terraform `apply.yml@main:215`): 3.10 (facts in 3.9).
   - `ansible-storage` (`storage.yml@main:253`) and `ansible-storage-expiry` (`storage-expiry.yml@main:124`): not covered by 3.6 or 3.7. Facts in 3.9.
+  - `ansible-i915-upgrade` (`i915-sriov-upgrade.yml@main:113`): 3.8.
   - CI at these commits writes no other value. A lock that a person took by hand is not for this runbook (section 1). A person takes one with `lock.sh`; its operation is always `storage-cutover:<suffix>`. The code reads one such shape: the `storage.yml` workflow adopts a held lock only with owner `claude-code/storage-restore/<UTC ts>` and operation `storage-cutover:storage-restore` (`storage.yml@main:189,198`). The apps migration copy tool, removed in ADR 0017 Task 5.9, wanted `storage-cutover:<id>`.
 - `instance` must equal `maintenance_runner_instance` (`roles/maintenance_runner/defaults/main.yml:2`; CI writes it at `apply.yml@main:115`, `deploy.yml@main:81`). If it is anything else, stop; `maintenance_lock_op.sh` refuses it too.
 - If the read fails with a JSON error, the record is corrupt. Stop (section 1).
@@ -101,14 +102,14 @@ Check that nothing is in flight on the runner. Every repo here has self-hosted j
 for r in terraform ansible packer apps; do gh run list -R Starktastic-Homelab/$r --status in_progress; gh run list -R Starktastic-Homelab/$r --status queued; done
 ```
 
-Four workflows take the lock (all `@main`):
-- ansible `deploy.yml:151-163`, `storage.yml:242-270` and `storage-expiry.yml:114-140`;
+Five workflows take the lock (all `@main`):
+- ansible `deploy.yml:151-163`, `storage.yml:242-270`, `storage-expiry.yml:114-140` and `i915-sriov-upgrade.yml:112-133` (it keeps the lock when its play schedules the host reboot; post-reboot `i915-acceptance.yml:133-171` releases it, 3.8);
 - terraform `apply.yml`, whose apply job can take it twice on a merged PR outside destroy mode: the k3s step (`:195-203`), then the storage step (`:206-215`).
 
 The two storage workflows also work on the runner before they look at the lock. `storage.yml` writes credentials and runs its gauges play (`storage.yml@main:108-115,154-163`), then looks (`:165-174`). `storage-expiry.yml` writes credentials and runs its preflight play (`storage-expiry.yml@main:71-78,88-111`), then looks (`:120-122`). While a lock is held, an hourly `storage.yml` run still does that work, then skips every later step but the cleanup (the `if` at `storage.yml@main:180-182`, `:214`, `:231-233`, `:244-247`, `:258`, `:269`; the cleanup at `:272-274`). Outside a backup window it warns first (`:165-174`). Inside one the warning step is skipped too (`:167`; `scripts/storage_ready.py@main:73-83`). The held lock fails no step, so the run can end green.
 
 These jobs also run on `self-hosted` and ignore the lock (all `@main`, line of `runs-on`):
-- ansible: `i915-sriov-upgrade.yml:20` (reboots the Proxmox host, 3.8), `i915-acceptance.yml:39`, `deploy-preflight.yml:12`, `proxmox-backup.yml:16`, `proxmox-guest-startup.yml:17`, `proxmox-workflow-dispatch.yml:18`, `proxmox-zfs-trim.yml:17`, `ser2net.yml:16`, `storage-bridge.yml:16` and `validate.yml:81`;
+- ansible: `i915-acceptance.yml:39` (it takes no lock; in post-reboot mode it releases the upgrade's, 3.8), `deploy-preflight.yml:12`, `proxmox-backup.yml:16`, `proxmox-guest-startup.yml:17`, `proxmox-workflow-dispatch.yml:18`, `proxmox-zfs-trim.yml:17`, `ser2net.yml:16`, `storage-bridge.yml:16` and `validate.yml:81`;
 - packer: `build.yml:25,55,84` (three jobs);
 - terraform: `validate-and-plan.yml:55` (the plan job), `drift.yml:11` (daily 08:00 UTC, `:5`), `apply.yml:246` (the `cleanup` job; a PR closed without merging starts it too);
 - apps: `refresh.yaml:15`.
@@ -180,6 +181,7 @@ Which section, by `operation` (2.1):
 - `terraform-normal`, `terraform-drain`, `terraform-destroy`: 3.2 to 3.4.
 - `terraform-storage-normal`: 3.10 (facts in 3.9).
 - `ansible-storage`, `ansible-storage-expiry`: not covered by 3.6 or 3.7. Facts in 3.9.
+- `ansible-i915-upgrade`: 3.8 ("The upgrade's own lock").
 - 3.8 (a host reboot) goes by boot time, not by `operation`. Its pointer to 3.4 or 3.6 holds for the first two rows only. The `terraform-storage-normal` row and the `ansible-storage` row stay not covered after a reboot.
 - No record (2.1 shows `NO LOCK`): 3.5 (a terraform run whose `apply` job succeeded and whose dispatch failed) or 3.7 (a deploy that failed after Release). A terraform run whose k3s step applied and whose storage step then failed is neither: it is 3.10. A terraform run that stopped at one of the refusals in 3.1 that release the lock (adoption gate, clone source, stale plan) is neither too: it released the lock itself before any change. So is a run that failed before acquire (`maintenance_apply.py@main:33-49`, or the `Require the storage plan` step, `apply.yml@main:169-175`): it never held the lock. A refusal in the storage step follows a k3s call that had no changes, because a PR changes one root (`validate-and-plan.yml@main:110,144-147`). For the stale-plan refusal, what comes next is not covered here (question 29).
 - "Facts in 3.9" is not a reconcile. For `ansible-storage` and `ansible-storage-expiry` this runbook alone never makes the first line of section 4 ("Only after section 3 is done for the shape") true (3.9).
@@ -345,7 +347,14 @@ Resume is in 5.2 (D50(i) steps 4-5, terraform `storage-safe-maintenance.md@main:
 
 ### 3.8 Killed by a host reboot
 
-- **Signs:** pve's boot time (2.3) is later than the record's `created_at`. One known cause: `i915-sriov-upgrade.yml` runs on `self-hosted` with no lock (`i915-sriov-upgrade.yml@main:18-27`), and its play schedules `shutdown -r +1` (`roles/i915_sriov/handlers/main.yml@main:20-26`, on by default, `defaults/main.yml@main:27`, `tasks/main.yml@main:285-287`). A job the runner starts in that minute dies in the reboot. Look for an `i915-sriov-upgrade` run that ended just before `created_at`.
+- **Signs:** pve's boot time (2.3) is later than the record's `created_at`. One known cause was `i915-sriov-upgrade.yml`: its play schedules `shutdown -r +1` (`roles/i915_sriov/handlers/main.yml@main:32-38`, on by default, `defaults/main.yml@main:27`, `tasks/main.yml@main:285-287`), and a job the runner started in that minute died in the reboot. That workflow now holds the lock itself from before its play until after the reboot (`i915-sriov-upgrade.yml@main:112-133`), so a deploy, an apply or a storage run cannot take it in that minute. A record of another owner that is older than the boot still means a job died in a reboot: look for what rebooted the host.
+- **The upgrade's own lock** (operation `ansible-i915-upgrade`, stage always `acquired`). The upgrade run takes it before its play and never advances it. Read the run (2.2), then go by what it shows:
+  - The run is green and pve's boot time is later than `created_at`: this is the planned state. The play scheduled the reboot, wrote a marker file on the runner (`roles/i915_sriov/handlers/main.yml@main:22-30`), and the step "Release ownership unless the host reboots" kept the lock (`i915-sriov-upgrade.yml@main:127-133`). Until a release, every deploy and terraform apply fails at Acquire, both storage workflows skip green (section 3 rules), and `MaintenanceLockStale` fires after 6 hours. Release: start post-reboot acceptance from `main`, with the run id from the record's owner (Ben OK): `gh workflow run i915-acceptance.yml -R Starktastic-Homelab/ansible -f mode=post-reboot -f installation_run_id=<run_id>`. Its step "Release the installation's maintenance lock" (`i915-acceptance.yml@main:133-171`) runs before the GPU probes and releases only a record whose owner is that run and its latest attempt, whose operation is `ansible-i915-upgrade`, and that is older than the runner's boot. For any other record it prints a warning and leaves it. A failed probe after that step leaves no lock. Never re-run the upgrade run while it holds the lock: the new attempt fails at Acquire, and acceptance then refuses the run.
+  - The run is green and pve's boot time is earlier than `created_at`: the reboot has not happened yet (it comes one minute after the play), or it never came. Acceptance started now prints a warning and keeps the lock. Wait two minutes and read the boot time again. If the host still did not reboot, stop and bring it to Ben: do not reboot by hand (`docs/i915-sriov.md`).
+  - The run is red at "Run i915 SR-IOV upgrade playbook", or at "Release ownership unless the host reboots": the lock is kept on purpose, as in 3.6. Read which task failed and whether the log shows the handler "Reboot host". Acceptance refuses a run that is not `success` (`i915-acceptance.yml@main:123`), so this lock is released by hand: check the host first (`docs/i915-sriov.md`, "Host-driver recovery and GPU acceptance"), then section 4 with Ben's OK, after the 2.3 boot-time check if the reboot was scheduled.
+  - The run is red at "Acquire external maintenance ownership": it never held the lock and changed nothing on the host. The record is another owner's.
+  - Acceptance was dispatched from another branch than `main`, or in `current-stack` mode: its release step is skipped and the lock stays. Dispatch it again from `main` in `post-reboot` mode.
+  - Not seen live (UNVERIFIED): the first real run of this path is the next host driver bump. The marker handler and both workflow scripts are covered by `scripts/tests/test_i915_lock.py` only.
 - **Reconcile:** like 3.4 (or 3.6 for deploy). The k3s VMs come back only by their own onboot setting (`on_boot`, `modules/vm/main.tf@main:15`), after VM 100 (`group_vars/proxmox_hosts/guest_startup.yml@main:7-8`). Do 2.4.
 
 ### 3.9 Facts: the storage root and the storage workflows
@@ -622,7 +631,7 @@ By shape:
 9. **Does telmate replan an unfinished replace other than master-then-workers after a failed apply?** Settled 2026-12-10 by design under bpg (terraform #267 and #268); no telmate is left. A replace whose VM destroy failed does not replan, because `terraform_data.generation` updates before the destroy. The recovery is a `rebuild_nonce` bump (`modules/vm/main.tf@main:1-3`; D50(i), 5.2). A master-then-workers leftover replans through each worker's stored incarnation (`main.tf@main:54-56`). Neither case has been seen in production yet.
 10. **Can a new attempt of a deploy run read the `kubeconfig-handoff` artifact an earlier attempt uploaded?** Matters only for 3.7 with `--failed`; 3.7 uses a whole-run rerun until then. Settle: GitHub docs.
 11. **How long does GitHub take to mark a run `completed` after its runner died?** Until then, 2.3's boot-time rule is the way past a reboot.
-12. **Should `i915-sriov-upgrade.yml` (and other self-hosted writers) take the maintenance lock?** Its reboot can kill a locked job (3.8). Ben decides.
+12. **Should `i915-sriov-upgrade.yml` (and other self-hosted writers) take the maintenance lock?** Settled 2026-12-18 (Ben) for the upgrade: it takes the lock as `ansible-i915-upgrade` before its play and keeps it across the host reboot; post-reboot acceptance releases it (3.8). The other self-hosted jobs of the 2.2 list still take none. Not seen live yet: the first real run is the next host driver bump.
 13. **With what tool should a stale `pr-<N>/` plan be removed from the bucket after a fresh-PR resume?** terraform `CLAUDE.md@main:25-27` says to delete it by hand. A rerun of that old run would read it. Ben decides.
 14. **Can pve's `meta: ctime=` in `qm config` date a VM's creation**, as a KUBE-free way to tell old from new? Not proven from code.
 15. **Who held the lock on 09-29 and 09-30?** Deploys 36618663331 and 36767121240 failed at Acquire (per research, not re-checked). Not needed for this runbook, but it shows a hand-held lock blocked CI with no record of who held it. Settle: Codex-era notes, if any.

@@ -115,6 +115,15 @@ interrupts the hosted VMs and potentially the whole cluster, not just
 Jellyfin. Confirm working console access and recoverable critical-workload
 backups first. Do not issue a second manual reboot.
 
+The upgrade run takes the maintenance lock (operation `ansible-i915-upgrade`)
+before the driver play. While a deploy, an apply or a storage run holds the
+lock, it fails at that step and changes nothing on the host. When the play
+schedules the reboot, the run keeps the lock, so nothing that takes the lock
+starts on a host that is going down. Post-reboot acceptance (below) releases
+it; until then deploys and Terraform applies fail at acquire. A failed play
+keeps the lock too: see
+[maintenance-lock-release.md](maintenance-lock-release.md), section 3.8.
+
 After the host returns, verify the running kernel and **loaded** module on
 the Proxmox console, not just the installed package:
 
@@ -230,7 +239,9 @@ gh workflow run i915-acceptance.yml --repo Starktastic-Homelab/ansible \
   -f mode=post-reboot -f installation_run_id="$INSTALLATION_RUN_ID"
 ```
 
-The workflow verifies the producer run and reuses its frozen target. An expired
+The workflow verifies the producer run and reuses its frozen target. Dispatched
+from `main`, it then releases the maintenance lock that this installation run
+kept across the reboot, before the probes, and no other lock. An expired
 or missing baseline is a failure, not permission to assume fresh boots. A
 no-op installation that did not reboot can receive current-stack diagnostics,
 not post-reboot acceptance. If an emergency prevents baseline capture, use a

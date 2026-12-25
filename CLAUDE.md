@@ -16,8 +16,12 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
   `validate.yml` on them.
 - `deploy.yml` also runs on Terraform's `repository_dispatch: infrastructure-changed`. Deploys queue and
   are never cancelled, since an interrupted `helm upgrade` leaves a pending release.
-- **A change to `group_vars/proxmox_hosts/i915_sriov.yml` on `main` reboots the Proxmox host**
-  (`i915-sriov-upgrade.yml`), runner included, without taking the maintenance lock.
+- **A change to `group_vars/proxmox_hosts/i915_sriov.yml` on `main` reboots the Proxmox host**, runner included
+  (`i915-sriov-upgrade.yml`). The run takes the maintenance lock as `ansible-i915-upgrade` before its play; a held
+  lock fails it with no host change. A scheduled reboot keeps the `ansible-i915-upgrade` lock held across the reboot.
+  Post-reboot `i915-acceptance.yml` (a person starts it, from `main`) releases it at its start. Until then deploys
+  and terraform applies fail at acquire (`docs/maintenance-lock-release.md` 3.8). Not seen live before the next
+  real driver bump.
 - Pushing ser2net files deploys ser2net to the host; pushing `proxmox_backup` files deploys the backup role
   (`proxmox-backup.yml`); pushing the guest startup role, playbook or `group_vars/proxmox_hosts/guest_startup.yml`
   sets guest boot order (`proxmox-guest-startup.yml`, effective next host boot), the host's reboot-on-crash
@@ -39,7 +43,7 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
 pip install -r requirements.txt && ansible-galaxy collection install -r requirements.yml
 python3 -m unittest discover -s scripts/tests -p 'test_maintenance*.py' -v
 python3 scripts/tests/test_<name>.py  # proxmox_csi_bootstrap, node_retirement, deploy_preflight, drain_recovery,
-                                      # deploy_lock, lock_sh, i915_compat, i915_acceptance,
+                                      # deploy_lock, lock_sh, i915_compat, i915_acceptance, i915_lock,
                                       # proxmox_backup, proxmox_guest_startup
 ansible-lint --offline                # no path argument: `.` silently skips roles/
 ```

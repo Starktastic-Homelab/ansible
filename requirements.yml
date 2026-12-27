@@ -1,8 +1,9 @@
 ---
+# From the GitHub tags, not Galaxy: a Galaxy outage stopped every storage run and deploy (2026-12-26).
 collections:
-  # renovate: datasource=galaxy-collection depName=kubernetes.core
-  - name: kubernetes.core
+  - name: https://github.com/ansible-collections/kubernetes.core.git
+    type: git
     version: "7.0.0"
-  # renovate: datasource=galaxy-collection depName=ansible.posix
-  - name: ansible.posix
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
     version: "2.2.2"

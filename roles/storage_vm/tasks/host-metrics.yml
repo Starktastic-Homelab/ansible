@@ -1,5 +1,5 @@
 ---
-# Dataset and lock gauges for StorageDatasetLow and MaintenanceLockStale (ADR 0017): no exporter runs on pve or on the
+# Dataset, lock and image age gauges for StorageDatasetLow, MaintenanceLockStale and StorageImageOld (ADR 0017): no exporter runs on pve or on the
 # runner, so they are written on the storage VM, whose node-exporter is scraped. Only storage-host-metrics.yml runs
 # this, without the lock: a read-only df on pve, a read of the lock record, one textfile.
 - name: Read the k3s-block free space on pve
@@ -45,14 +45,17 @@
       - python3
       - -c
       - |
-        import sys, time
+        import subprocess, sys, time
         sys.path.insert(0, '/usr/local/lib/homelab-storage')
         from homelab_storage import metrics
         dataset, avail, operation, created = sys.argv[1:]
         metrics.write('storage-host', [
             ('storage_dataset_avail_bytes', {'dataset': dataset}, int(avail)),
             ('storage_dataset_timestamp_seconds', {}, time.time()),
-            ('storage_maintenance_lock_created_timestamp_seconds', {'operation': operation}, float(created))])
+            ('storage_maintenance_lock_created_timestamp_seconds', {'operation': operation}, float(created)),
+            # The root disk's birth: when packer installed the base image, so the age of its packages.
+            ('storage_image_built_timestamp_seconds', {},
+             int(subprocess.check_output(['stat', '-c', '%W', '/'])))])
       - "{{ storage_vm_k3s_block_dataset }}"
       - "{{ (storage_vm_df.stdout_lines | last).split()[2] }}"
       - "{{ (storage_vm_lock.stdout | from_json).operation }}"

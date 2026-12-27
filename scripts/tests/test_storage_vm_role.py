@@ -1079,7 +1079,7 @@ class SharedPlayTests(unittest.TestCase):
         write = by_name(role_tasks('host-metrics'), 'Write storage-host.prom')
         args = argv(write)
         for metric in ('storage_dataset_avail_bytes', 'storage_dataset_timestamp_seconds',
-                       'storage_maintenance_lock_created_timestamp_seconds'):
+                       'storage_maintenance_lock_created_timestamp_seconds', 'storage_image_built_timestamp_seconds'):
             self.assertIn(f"('{metric}',", args[2])
         self.assertNotIn('size', args[2])  # pve's df size is not the quota; the alert floors avail
         self.assertIn("metrics.write('storage-host',", args[2])
@@ -1092,12 +1092,15 @@ class SharedPlayTests(unittest.TestCase):
         self.assertEqual([str(templar.template(trust_as_template(a))) for a in args[3:]],  # argv items become strings
                          ['apps/k3s-block', '104903946240', 'ansible-deploy', '1795428000.5'])
         with tempfile.TemporaryDirectory() as d, mock.patch.object(metrics, 'TEXTFILE_DIR', Path(d)), \
-                mock.patch.object(sys, 'argv', ['-c', 'apps/k3s-block', '15', '', '0']):
+                mock.patch.object(sys, 'argv', ['-c', 'apps/k3s-block', '15', '', '0']), \
+                mock.patch.object(subprocess, 'check_output', return_value=b'1798374560\n') as stat:
             exec(args[2], {})  # the role's own metrics module: the path insert finds nothing here
             text = (Path(d) / 'storage-host.prom').read_text()
         self.assertRegex(text, r'^storage_dataset_avail_bytes\{dataset="apps/k3s-block"\} 15\n'
                                r'storage_dataset_timestamp_seconds \d+(\.\d+)?\n'  # test_proxmox_backup pins time.time to an int
-                               r'storage_maintenance_lock_created_timestamp_seconds\{operation=""\} 0\.0\n$')
+                               r'storage_maintenance_lock_created_timestamp_seconds\{operation=""\} 0\.0\n'
+                               r'storage_image_built_timestamp_seconds 1798374560\n$')
+        stat.assert_called_once_with(['stat', '-c', '%W', '/'])  # the root disk's birth: when packer installed it
 
     def test_host_metrics_df_must_be_the_nfs_mount(self):
         # An unmounted path reports pve's root filesystem with a fresh timestamp; fail so the staleness leg fires.

@@ -148,7 +148,8 @@ root. Read failures, changed Node UID or uncertain evidence stop worker joining,
 scheduling recovery and bootstrap; workflow ownership stays held on failure.
 No concurrent manual VM/ACL mutation is allowed during that operation. Check mode
 skips retirement and cannot qualify recovery. This role does not restore cordons
-after Node recreation or replace the full-control-plane cohort safety policy.
+after Node recreation or replace the rule that a new control plane takes every
+worker (terraform `docs/storage-safe-maintenance.md`).
 
 After a failed/cancelled operation: inspect `operation.json` on VM300 (protect its
 nonce from logs), identify the exact repository/run/attempt and current stage,

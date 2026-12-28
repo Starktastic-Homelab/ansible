@@ -69,6 +69,10 @@ def _out_of_service(node):
     return any(t.get('key') == OUT_OF_SERVICE['key'] for t in node.get('spec', {}).get('taints') or [])
 
 
+def _cordoned(node):
+    return node.get('spec', {}).get('unschedulable', False)
+
+
 def evaluate(nodes, vas, cluster, history, cfg, server_time, opened, watch_start):
     """`opened` is this loop's opening proof per tagged worker: True (still cut), False (not cut) or None (no proof).
 
@@ -113,9 +117,12 @@ def evaluate(nodes, vas, cluster, history, cfg, server_time, opened, watch_start
             continue
         if (server_time - max(since, watch_start)).total_seconds() < cfg['not_ready_seconds']:
             v.reasons[name] = 'watch-too-short' if watch_start > since else 'not-ready-too-short'
+        elif _cordoned(n):
+            v.reasons[name] = 'cordoned'  # a planned replace cordons every node before it destroys a VM
         elif fenced or v.fence:
             v.reasons[name] = 'one-at-a-time'
-        elif not any(_ready(p)[0] and not _out_of_service(p) for p_name, p in by_name.items() if p_name != name):
+        elif not any(_ready(p)[0] and not _out_of_service(p) and not _cordoned(p)
+                     for p_name, p in by_name.items() if p_name != name):
             v.reasons[name] = 'no-peer'
         elif any(a['spec'].get('nodeName') == name and a['spec'].get('attacher') != cfg['csi_driver'] for a in vas):
             v.reasons[name] = 'foreign-va'

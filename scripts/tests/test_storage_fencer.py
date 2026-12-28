@@ -344,6 +344,16 @@ class FenceTest(Base):
                 self.assertIn(f'storage_fencer_refusing{{node="w2",reason="{hold}"}} 1\n', self.prom())
                 self.assertIn(f'storage_hold_fence {int(hold == "hold_fence")}\n', self.prom())
 
+    def test_new_fence_refused_while_cordoned(self):
+        f = self.hung_w2()
+        f.api.nodes['w2']['spec']['unschedulable'] = True
+        self.loop()
+        self.assertEqual((f.find('vgchange'), f.find('api.patch'), f.fenced_set), ([], [], set()))
+        self.assertIn('storage_fencer_refusing{node="w2",reason="cordoned"} 1\n', self.prom())
+        f.api.nodes['w2']['spec']['unschedulable'] = False
+        self.loop()
+        self.assertFencedLive(f)
+
 
 class SettleTest(Base):
     def test_settle_after_proof(self):

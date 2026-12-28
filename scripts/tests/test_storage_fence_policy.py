@@ -41,6 +41,11 @@ def evaluate(nodes, vas=(), tags=(), hist=None, cfg=CFG, now=NOW, opened=None, w
                                  hist or history(), cfg, now, opened or {}, watch)
 
 
+def cordoned(n):
+    n['spec']['unschedulable'] = True
+    return n
+
+
 class FencePolicyTest(unittest.TestCase):
     def test_fences_after_window(self):
         v = evaluate([node('w1'), node('w2', ready=False, age=301)])
@@ -90,6 +95,30 @@ class FencePolicyTest(unittest.TestCase):
                 v = evaluate([node('w1'), node('w2', ready=False, age=301)], tags=[hold])
                 self.assertIsNone(v.fence)
                 self.assertEqual(v.reasons['w2'], hold)
+
+    def test_cordoned_worker_is_not_fenced(self):
+        # A planned replace cordons every node before it destroys a VM: the cordon is its hold.
+        hung = node('w2', ready=False, age=301)
+        self.assertEqual(evaluate([node('w1'), hung]).fence, 'w2')
+        v = evaluate([node('w1'), cordoned(hung)])
+        self.assertIsNone(v.fence)
+        self.assertEqual(v.reasons, {'w2': 'cordoned'})
+        hung['spec']['unschedulable'] = False
+        self.assertEqual(evaluate([node('w1'), hung]).fence, 'w2')
+
+    def test_cordoned_worker_is_no_peer(self):
+        # One replaced worker registers without a cordon while the other one still has it.
+        v = evaluate([cordoned(node('w1')), node('w2', ready=False, age=301)])
+        self.assertIsNone(v.fence)
+        self.assertEqual(v.reasons, {'w2': 'no-peer'})
+
+    def test_cordon_does_not_stop_a_started_fence(self):
+        v = evaluate([cordoned(node('w1')), cordoned(node('w2', ready=False, bootid=B))],
+                     tags=[ledger.tag_fenced('w2', A)], opened={'w2': True})
+        self.assertEqual((v.continue_fence, v.reasons), (['w2'], {'w2': 'not-ready'}))
+        v = evaluate([cordoned(node('w1')), cordoned(node('w2', bootid=C))], tags=[ledger.tag_fenced('w2', A)],
+                     opened={'w2': True})
+        self.assertEqual((v.unfence, v.continue_fence), (['w2'], []))
 
     def test_fence_names_node_only(self):
         v = evaluate([node('w1'), node('w2', ready=False, age=301, bootid=B)])

@@ -238,6 +238,10 @@ class Base(unittest.TestCase):
         self.err = err.getvalue()
         return rc, (json.loads(out.getvalue()) if out.getvalue() else None)
 
+    def in_service(self):
+        """The storage VM has had a good run: without one, a create beside a known volume is refused (NewRootTest)."""
+        (self.tmp / 'textfile/storage-reconcile.prom').write_text('storage_last_reconcile_success_timestamp_seconds 1\n')
+
 
 class CreateTest(Base):
     def test_create_new_order(self):
@@ -307,6 +311,70 @@ class CreateTest(Base):
         self.assertEqual(f.vgs['retained']['tags'], {'ledger:a:created'})
         self.assertEqual(f.markers, {})
         self.assertEqual(len(f.find('lio.ensure_target')), 1)
+
+
+class NewRootTest(Base):
+    """A storage VM with no good run yet whose disks already hold known volumes: a create means a wrong or old disk."""
+
+    def success_gauge(self, text):
+        prom = self.tmp / 'textfile/storage-reconcile.prom'
+        prom.unlink(missing_ok=True)
+        if text:
+            prom.write_text(text)
+
+    def test_new_root_with_known_volumes_creates_nothing(self):
+        for gauge in (None, 'storage_last_reconcile_success_timestamp_seconds 0\n'):
+            for extra in (('--dry-run',), ()):
+                with self.subTest(gauge=gauge, extra=extra):
+                    f = self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}), 'regen': vg()})
+                    self.success_gauge(gauge)
+                    rc, out = self.apply([entry('a'), entry('b')], *extra)
+                    self.assertEqual(rc, 1)
+                    self.assertEqual(out['refusals'], [{'id': 'b', 'reason': 'new-root-create'}])
+                    self.assertEqual(f.find('lvcreate'), [])
+                    self.assertEqual([a['kind'] for a in out['actions']], ['export'])
+
+    def test_known_volume_in_the_other_vg_counts_too(self):
+        for origin in ('new', 'migrated'):
+            with self.subTest(origin=origin):
+                f = self.fake(vgs={'retained': vg(), 'regen': vg(['ledger:p:created'], {'p': (GI, ())})})
+                self.success_gauge(None)
+                rc, out = self.apply([entry('b', origin=origin), entry('p', cls='regenerable')])
+                self.assertEqual((rc, out['refusals']), (1, [{'id': 'b', 'reason': 'new-root-create'}]))
+                self.assertEqual(f.find('lvcreate'), [])
+
+    def test_first_bootstrap_still_creates(self):
+        f = self.fake()
+        self.success_gauge(None)
+        self.assertEqual(self.apply([entry('a'), entry('b')])[0], 0, self.err)
+        self.assertEqual(len(f.find('lvcreate')), 2)
+
+    def test_root_with_a_good_run_still_creates(self):
+        f = self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}), 'regen': vg()})
+        self.success_gauge('storage_last_reconcile_success_timestamp_seconds 42\n')
+        self.assertEqual(self.apply([entry('a'), entry('b')])[0], 0, self.err)
+        self.assertEqual(len(f.find('lvcreate')), 1)
+
+    def test_garbage_gauge_counts_as_no_good_run(self):
+        name = b'storage_last_reconcile_success_timestamp_seconds '
+        for garbage in (name + b'what\n', name + b'nan\n', name + b'inf\n', b'\xff\xfe\n'):
+            for extra in (('--dry-run',), ()):
+                with self.subTest(garbage=garbage, extra=extra):
+                    f = self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}), 'regen': vg()})
+                    prom = self.tmp / 'textfile/storage-reconcile.prom'
+                    prom.write_bytes(garbage)
+                    self.assertEqual(self.apply([entry('a')], *extra)[0], 0, self.err)
+                    self.assertNotIn(garbage.split()[-1], prom.read_bytes())
+                    prom.write_bytes(garbage)
+                    rc, out = self.apply([entry('a'), entry('b')], *extra)
+                    self.assertEqual((rc, out['refusals']), (1, [{'id': 'b', 'reason': 'new-root-create'}]))
+                    self.assertEqual(f.find('lvcreate'), [])
+
+    def test_new_root_only_exporting_passes(self):
+        self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}), 'regen': vg()})
+        self.success_gauge(None)
+        self.assertEqual(self.apply([entry('a')], '--dry-run')[0], 0, self.err)
+        self.assertEqual(self.apply([entry('a')])[0], 0, self.err)
 
 
 class FenceTest(Base):
@@ -713,6 +781,7 @@ class LockAndTargetctlTest(Base):
     def test_whole_run_holds_lio_lock(self):
         f = self.fake(vgs={'retained': vg(['ledger:a:created', f'fenced:w2:{UUID_A}'], {'a': (GI, ())}), 'regen': vg()},
                       fenced_set=['192.0.2.22'])
+        self.in_service()
         rc, _ = self.apply([entry('a', size='2Gi'), entry('b')])
         self.assertEqual(rc, 0, self.err)
         for call, held in f.calls:
@@ -788,6 +857,7 @@ class LockAndTargetctlTest(Base):
         prom = self.tmp / 'textfile/storage-reconcile.prom'
         self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}), 'regen': vg()},
                   targets={'a': {'dev': '/dev/retained/a', 'acls': set()}})
+        self.in_service()
         rc, out = self.apply([entry('a'), entry('new')], '--dry-run')
         self.assertEqual(rc, 0, self.err)
         self.assertIn('create_new', {a['kind'] for a in out['actions']})
@@ -902,6 +972,7 @@ class CliTest(Base):
     def test_exported_rows_carry_target_iqn(self):
         self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}),
                        'regen': vg(['ledger:p:created'], {'p': (GI, ())})})
+        self.in_service()
         _, out = self.apply([entry('a'), entry('p', cls='regenerable'), entry('b')])
         self.assertEqual({e['id']: e['iqn'] for e in out['exported']}, {i: lio.iqn(i) for i in 'abp'})
 

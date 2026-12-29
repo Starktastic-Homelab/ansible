@@ -113,6 +113,7 @@ the drills that tested them are in [docs/backup-and-restore.md](docs/backup-and-
 | `i915-sriov.yml`, `i915-acceptance.yml` | Host GPU driver install, and the capture and acceptance checks around it |
 | `proxmox-backup.yml`, `proxmox-guest-startup.yml`, `proxmox-workflow-dispatch.yml`, `proxmox-zfs-trim.yml`, `proxmox-node-exporter.yml`, `proxmox-storage-bridge.yml`, `ser2net.yml` | Host playbooks, each deployed by its own workflow |
 | `storage.yml`, `storage-preflight.yml`, `storage-dry-run.yml`, `storage-expiry.yml`, `storage-host-metrics.yml` | Storage VM playbooks run by the storage workflows: reconcile, the check and dry run before the lock, the daily expiry and the host gauges; each imports the shared `storage-play-*.yml` plays |
+| `storage-pending.yml` | Asked by the deploy: does the storage VM still need its first good run? |
 | `deploy-preflight.yml`, `maintenance-runner.yml` | Manual playbooks: the read-only API and sealing preflight, and the runner setup |
 | `roles/` | The roles listed below |
 | `inventory/` | `proxmox.yml`, the dynamic inventory from Proxmox tags, and `hosts.yml`, the Proxmox host |

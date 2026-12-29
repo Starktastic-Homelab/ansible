@@ -1,0 +1,52 @@
+---
+# deploy.yml's question before it starts any app: does the storage VM still need its first good run? The reconcile writes
+# the time of its last good run on the root disk, so a new storage VM has none, and a failed first run leaves it at 0.
+# Writes storage_pending=true|false to the step outputs. Reads one file, changes nothing, takes no lock.
+# No answer reads as false with a warning: a deploy never needed the storage VM, and one that has had no storage.yml run
+# exports nothing, so the apps wait and no data is at risk.
+# Lab: ansible-playbook -i <lab>/inventory.yml -e @<lab>/vars.yml storage-pending.yml
+- name: Import the lab guard
+  ansible.builtin.import_playbook: storage-play-lab-guard.yml
+
+# No any_errors_fatal: an unreachable storage VM is an answer here.
+- name: Read the time of the last good storage run
+  hosts: storage
+  gather_facts: false
+  tasks:
+    - name: Read the reconcile gauges
+      ansible.builtin.slurp:
+        src: /var/lib/prometheus/node-exporter/storage-reconcile.prom
+      register: storage_pending_gauges
+      ignore_unreachable: true
+      failed_when: false
+
+- name: Record whether the storage VM needs its first good run
+  hosts: localhost
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require one storage VM
+      ansible.builtin.assert:
+        that: groups['storage'] | default([]) | length == 1
+
+    - name: Take the answer
+      ansible.builtin.set_fact:
+        storage_pending_read: "{{ hostvars[groups['storage'][0]].storage_pending_gauges }}"
+
+    - name: Warn that the storage VM does not answer
+      ansible.builtin.debug:
+        msg: "WARNING: the storage VM does not answer; the apps start without it and wait for the next storage.yml run."
+      when: storage_pending_read.unreachable | default(false)
+
+    - name: Write the answer to the step outputs
+      ansible.builtin.lineinfile:
+        path: "{{ lookup('env', 'GITHUB_OUTPUT') }}"
+        line: "storage_pending={{ (not good_run and not storage_pending_read.unreachable | default(false)) | lower }}"
+        create: true
+        mode: "0644"
+      vars:
+        good_run: >-
+          {{ storage_pending_read.content | default('') | b64decode
+             is search('(?m)^storage_last_reconcile_success_timestamp_seconds [1-9]') }}
+      when: lookup('env', 'GITHUB_OUTPUT') | length > 0

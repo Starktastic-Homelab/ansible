@@ -29,7 +29,7 @@ def read(name, metric):
     """The value of an unlabelled sample in <name>.prom, or None."""
     try:
         text = (Path(TEXTFILE_DIR) / f'{name}.prom').read_text()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     m = re.search(rf'^{re.escape(metric)} (\S+)$', text, re.M)
     return m[1] if m else None

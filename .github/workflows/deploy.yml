@@ -45,7 +45,7 @@ on:
       - 'roles/maintenance_runner/**'
       - 'maintenance-runner.yml'
       - 'scripts/tests/test_maintenance_runner_role.py'
-      # storage.yml runs these; k3s.yml has no storage play.
+      # storage.yml's workflow runs these. A deploy runs storage.yml only for a storage VM with no good run yet.
       - 'roles/storage_vm/**'
       - 'storage.yml'
       - 'storage-expiry.yml'
@@ -151,13 +151,52 @@ jobs:
       - name: Acquire external maintenance ownership
         run: python3 maintenance-helper/scripts/maintenance_lock.py acquire --operation ansible-deploy --github-env
 
+      # k3s.yml in two parts, always: the cluster now, the uncordon and the apps (tag bootstrap) after the storage check.
       - name: Run K3s Playbook
         run: |
           python3 maintenance-helper/scripts/maintenance_lock.py verify
           ansible-playbook -i inventory/proxmox.yml \
             --vault-password-file .vault_pass \
             --private-key private_key.pem \
-            k3s.yml
+            k3s.yml --skip-tags bootstrap
+
+      - name: Check whether the storage VM needs its first run
+        id: storage
+        run: |
+          ansible-playbook -i inventory/proxmox.yml \
+            --vault-password-file .vault_pass \
+            --private-key private_key.pem \
+            storage-pending.yml
+          # No answer would skip the storage run green: fail instead.
+          if ! grep -qxE 'storage_pending=(true|false)' "$GITHUB_OUTPUT"; then
+            echo '::error::storage-pending.yml wrote no answer to the step outputs'
+            exit 1
+          fi
+
+      # After a joint rebuild (terraform scripts/maintenance_apply.py --joint). A failure keeps the lock and starts no app.
+      # Both inventories and sshpass: as in storage.yml's workflow, the play reads the backup secrets on pve. The startup
+      # order of VM 101 goes with the VM; it matters only at the next host boot, so a failure there is just a warning.
+      - name: Prepare a new storage VM before any app starts
+        if: steps.storage.outputs.storage_pending == 'true'
+        run: |
+          python3 maintenance-helper/scripts/maintenance_lock.py verify
+          command -v sshpass >/dev/null || { apt-get update && apt-get install -y sshpass; }
+          ansible-playbook -i inventory/proxmox.yml -i inventory/hosts.yml \
+            --vault-password-file .vault_pass \
+            --private-key private_key.pem \
+            storage.yml
+          ansible-playbook -i inventory/hosts.yml \
+            --vault-password-file .vault_pass \
+            proxmox-guest-startup.yml ||
+            echo '::warning::VM 101 may have no startup order. After this deploy dispatch proxmox-guest-startup.yml.'
+
+      - name: Bootstrap the cluster
+        run: |
+          python3 maintenance-helper/scripts/maintenance_lock.py verify
+          ansible-playbook -i inventory/proxmox.yml \
+            --vault-password-file .vault_pass \
+            --private-key private_key.pem \
+            k3s.yml --tags bootstrap
 
       - name: Release ownership after successful configuration
         run: python3 maintenance-helper/scripts/maintenance_lock.py release
@@ -182,7 +221,7 @@ jobs:
 
       - name: Remove private controller credentials
         if: always()
-        run: rm -f .vault_pass private_key.pem ~/.kube/config handoff.enc
+        run: rm -f .vault_pass private_key.pem ~/.kube/config handoff.enc /tmp/storage-vm-*.kubeconfig
 
   handoff:
     name: Push kubeconfig to org secret

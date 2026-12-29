@@ -24,7 +24,7 @@ from .ledger import HOLD_CREATE, Cluster, tag_created, tag_creating, tag_tombsto
 MARKER_TMP = None  # parent of the private marker mount dir; None = the system temp dir
 # A dry run (before the maintenance lock) exits 1 only for these. hold_create and other per-entry refusals do not block
 # it (R6, D6); it logs the hold line instead. no-space blocks (D40): the run stops before the lock and the next retries.
-BLOCKING = {'vg-missing', 'removal-brake', 'lv-missing', 'no-space'}
+BLOCKING = {'vg-missing', 'removal-brake', 'lv-missing', 'no-space', 'new-root-create'}
 METRICS = 'storage-reconcile'
 _dev_exists = os.path.exists  # tests patch it
 SUCCESS = 'storage_last_reconcile_success_timestamp_seconds'
@@ -209,8 +209,16 @@ def _write_metrics(d, vgs, cluster, lio_, ok, kinds=('export', 'create_new', 'cr
                     samples.append(('storage_pending_delete', {'id': id, 'since': t[len(plan.PENDING_PREFIX):]}, 1))
     samples.append(('storage_hold_create', {}, int(bool(cluster) and HOLD_CREATE in cluster.holds())))
     # A failed run keeps the last success time, so "too old" alerts keep counting from it.
-    samples.append((SUCCESS, {}, int(time.time()) if ok else (metrics.read(METRICS, SUCCESS) or 0)))
+    samples.append((SUCCESS, {}, int(time.time()) if ok else _last_success()))
     metrics.write(METRICS, samples)
+
+
+def _last_success():
+    """0 without a good run, and for a damaged gauge: a run must repair it, not fail on it."""
+    try:
+        return int(float(metrics.read(METRICS, SUCCESS) or 0))
+    except (ValueError, OverflowError):
+        return 0
 
 
 def _report(sha, d, exported, errors):
@@ -223,6 +231,19 @@ def _hold_line(d, cluster):
         return f"hold_create set, {sum(r.reason == 'hold-create' for r in d.refusals)} creates refused"
 
 
+def _refuse_creates_on_new_root(d, vgs):
+    """A new root (no good run yet) on disks with known volumes may only export: a create means a wrong or old disk.
+
+    shortcut: a first bootstrap that failed half-way is refused too; the way out is in storage-vm-bootstrap.md."""
+    if _last_success() > 0 or not any(v.ledger.created_ids() for v in vgs.values()):
+        return
+    creates = [a for a in d.actions if a.kind in ('create_new', 'create_raw')]
+    if creates:
+        d.actions = [a for a in d.actions if a not in creates]
+        d.refusals += [plan.Refusal(a.id, 'new-root-create') for a in creates]
+        d.fail = True
+
+
 def apply(volumes, cfg, sha, dry_run):
     if dry_run:  # reads only (the unit state, vgs, lvs, LUN 0): no lock, no checkpoint, no save; writes the gauges
         if refusal := _boot_restore_unsettled():
@@ -230,6 +251,7 @@ def apply(volumes, cfg, sha, dry_run):
             return 1
         vgs, cluster = _state(cfg)
         d = plan.decide(volumes, vgs, cluster, cfg['max_removals'])
+        _refuse_creates_on_new_root(d, vgs)
         # A blocking refusal stops every run before the apply, so the gauges must come from here too, or
         # StorageTargetMissing never fires. ok=False keeps the last success time; a failed write changes nothing.
         try:
@@ -248,6 +270,7 @@ def apply(volumes, cfg, sha, dry_run):
             return 1
         vgs, cluster = _state(cfg)
         d = plan.decide(volumes, vgs, cluster, cfg['max_removals'])
+        _refuse_creates_on_new_root(d, vgs)
         fenced = cluster.fenced() if cluster else {}
         errors += _fence_set_errors(cfg, fenced, tags_read=cluster is not None)
         lio_ = lio.Lio()

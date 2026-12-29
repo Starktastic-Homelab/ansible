@@ -88,6 +88,7 @@ class KeyRuleTest(unittest.TestCase):
 class ReconcileScopeTest(Base, Scoped):
     def test_every_lvm_argv_scoped_apply(self):
         f = self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}), 'regen': vg()})
+        self.in_service()
         rc, _ = self.apply([entry('a', size='2Gi'), entry('n'), entry('r', cls='regenerable')])
         self.assertEqual(rc, 0, self.err)
         self.assertTrue(f.find('lvextend') and f.find('lvcreate'))

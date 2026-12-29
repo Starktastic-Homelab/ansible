@@ -355,6 +355,21 @@ class NewRootTest(Base):
         self.assertEqual(self.apply([entry('a'), entry('b')])[0], 0, self.err)
         self.assertEqual(len(f.find('lvcreate')), 1)
 
+    def test_garbage_gauge_counts_as_no_good_run(self):
+        name = b'storage_last_reconcile_success_timestamp_seconds '
+        for garbage in (name + b'what\n', name + b'nan\n', name + b'inf\n', b'\xff\xfe\n'):
+            for extra in (('--dry-run',), ()):
+                with self.subTest(garbage=garbage, extra=extra):
+                    f = self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}), 'regen': vg()})
+                    prom = self.tmp / 'textfile/storage-reconcile.prom'
+                    prom.write_bytes(garbage)
+                    self.assertEqual(self.apply([entry('a')], *extra)[0], 0, self.err)
+                    self.assertNotIn(garbage.split()[-1], prom.read_bytes())
+                    prom.write_bytes(garbage)
+                    rc, out = self.apply([entry('a'), entry('b')], *extra)
+                    self.assertEqual((rc, out['refusals']), (1, [{'id': 'b', 'reason': 'new-root-create'}]))
+                    self.assertEqual(f.find('lvcreate'), [])
+
     def test_new_root_only_exporting_passes(self):
         self.fake(vgs={'retained': vg(['ledger:a:created'], {'a': (GI, ())}), 'regen': vg()})
         self.success_gauge(None)

@@ -328,6 +328,8 @@ Resume is in 5.2 (D50(i) steps 4-5, terraform `storage-safe-maintenance.md@main:
   - "Retire verified replaced worker Nodes": live (retirement is enabled, 2.3). Stale Node objects may be deleted.
   - "Join workers": agents may be half-installed.
   - Between the two runs of `k3s.yml` the deploy asks whether the storage VM still needs its first good run (step "Check whether the storage VM needs its first run"). If it does, the step "Prepare a new storage VM before any app starts" runs `storage.yml` under this lock. A failure in either: the cluster is up, **ArgoCD has not started and no app runs**. The storage VM exports a volume only after its checks, so the data is untouched. Read the storage error first (`new-root-create`, `lv-missing`, `vg-missing`: apps `storage-vm-rebuild.md`, "Together with the k3s VMs"). After the fix: release, then rerun the deploy or dispatch it. The new run asks the storage VM again.
+    - One exception: the answer turns to "in service" as soon as the volumes were reconciled. If `storage.yml` failed after that (the first boot check, a volume growth), a rerun skips it and starts the apps. The volumes passed their checks, but first fix the cause and get a green dispatch of `storage.yml`.
+    - The check also fails when the inventory lists no storage VM, for example after a Proxmox API timeout. Then no app was touched: release and rerun.
   - "Recover nodes drained by Terraform": **drained nodes stay cordoned**.
   - "Bootstrap cluster": nodes are already uncordoned; ArgoCD or helm may be half-applied.
   - The role internals behind these effects were not read.
@@ -413,7 +415,7 @@ One run and one lock: it checks both saved plans, cordons and drains every node,
 
 - **No lock, run red:** a check refused, or a volume stayed attached. Nothing was replaced, and the run uncordoned the nodes that it had cordoned. Fix the cause. A rerun is allowed: the saved plans are still good if the state did not move, and the preflight checks that.
 - **`acquired`:** no apply ran. Either the run died before or during the drain, or an uncordon failed (the error names the nodes). On pve all four VMs still run. Ben OK: uncordon the nodes that the log shows as cordoned by this run, release (section 4).
-- **`applying`:** the storage apply may have started, failed or finished; no k3s VM was touched. As 3.10 "A storage PR", `applying`. If `Apply complete!` is there for `storage/`, go on as the next row, "before any k3s destroy".
+- **`applying`:** the storage apply may have started, failed or finished; no k3s VM was touched. As 3.10 "A storage PR", `applying`. If VM 101 is gone from Proxmox and from the state, the next PR must change the storage root alone: terraform `docs/storage-safe-maintenance.md`, "Merged, but not rebuilt". If `Apply complete!` is there for `storage/`, go on as the next row, "before any k3s destroy".
 - **`applying-k3s`:** the storage VM is new, and has exported nothing yet. Read the log for the k3s root's `Destroying...`:
   - **Before any k3s destroy** (all three k3s VMs still run, `kubectl get nodes` answers, all cordoned): the house comes back on the old cluster. Ben OK: release, then finish as a storage day: dispatch `storage.yml`, then apps `storage-vm-rebuild.md` "After the rebuild".
   - **After a k3s destroy:** as 3.4. The fix is a new terraform PR. Its plan changes the k3s root alone, and its deploy prepares the new storage VM before the apps.

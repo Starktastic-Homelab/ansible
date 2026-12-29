@@ -175,7 +175,7 @@ jobs:
 
       # After a joint rebuild (terraform scripts/maintenance_apply.py --joint). A failure keeps the lock and starts no app.
       # Both inventories and sshpass: as in storage.yml's workflow, the play reads the backup secrets on pve. The startup
-      # order of VM 101 goes with the VM; it matters at the next host boot.
+      # order of VM 101 goes with the VM; it matters only at the next host boot, so a failure there is just a warning.
       - name: Prepare a new storage VM before any app starts
         if: steps.storage.outputs.storage_pending == 'true'
         run: |
@@ -187,7 +187,8 @@ jobs:
             storage.yml
           ansible-playbook -i inventory/hosts.yml \
             --vault-password-file .vault_pass \
-            proxmox-guest-startup.yml
+            proxmox-guest-startup.yml ||
+            echo '::warning::VM 101 may have no startup order. After this deploy dispatch proxmox-guest-startup.yml.'
 
       - name: Bootstrap the cluster
         run: |

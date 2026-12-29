@@ -209,8 +209,16 @@ def _write_metrics(d, vgs, cluster, lio_, ok, kinds=('export', 'create_new', 'cr
                     samples.append(('storage_pending_delete', {'id': id, 'since': t[len(plan.PENDING_PREFIX):]}, 1))
     samples.append(('storage_hold_create', {}, int(bool(cluster) and HOLD_CREATE in cluster.holds())))
     # A failed run keeps the last success time, so "too old" alerts keep counting from it.
-    samples.append((SUCCESS, {}, int(time.time()) if ok else (metrics.read(METRICS, SUCCESS) or 0)))
+    samples.append((SUCCESS, {}, int(time.time()) if ok else _last_success()))
     metrics.write(METRICS, samples)
+
+
+def _last_success():
+    """0 without a good run, and for a damaged gauge: a run must repair it, not fail on it."""
+    try:
+        return int(float(metrics.read(METRICS, SUCCESS) or 0))
+    except (ValueError, OverflowError):
+        return 0
 
 
 def _report(sha, d, exported, errors):
@@ -227,7 +235,7 @@ def _refuse_creates_on_new_root(d, vgs):
     """A new root (no good run yet) on disks with known volumes may only export: a create means a wrong or old disk.
 
     shortcut: a first bootstrap that failed half-way is refused too; the way out is in storage-vm-bootstrap.md."""
-    if float(metrics.read(METRICS, SUCCESS) or 0) > 0 or not any(v.ledger.created_ids() for v in vgs.values()):
+    if _last_success() > 0 or not any(v.ledger.created_ids() for v in vgs.values()):
         return
     creates = [a for a in d.actions if a.kind in ('create_new', 'create_raw')]
     if creates:

@@ -62,7 +62,7 @@ class StorageFirstTests(unittest.TestCase):
 
     def deploy(self,answer,fail=''):
         """Runs the steps from Acquire to Release as Actions does; returns the names of the steps that ran, the last one failed or not."""
-        self.env.update(FIXTURE_ANSWER=answer,FIXTURE_FAIL=fail);outputs={};ran=[]
+        self.env.update(FIXTURE_ANSWER=answer,FIXTURE_FAIL=fail);outputs={};ran=[];self.output=''
         names=[s.get('name') for s in self.steps]
         for step in self.steps[names.index('Acquire external maintenance ownership'):
                                names.index('Release ownership after successful configuration')+1]:
@@ -76,7 +76,7 @@ class StorageFirstTests(unittest.TestCase):
             got=subprocess.run(['bash','-e','-c',script],env=dict(self.env,GITHUB_OUTPUT=str(output)),capture_output=True,text=True,cwd=self.d)
             outputs[step.get('id')]=dict(l.split('=',1) for l in output.read_text().splitlines())
             if 'acquire' in script:self.env['MAINTENANCE_NONCE']=(self.d/'env').read_text().strip().split('=',1)[1]
-            ran.append(step['name'])
+            ran.append(step['name']);self.output+=got.stdout
             if got.returncode:return ran,False
         return ran,True
 
@@ -100,14 +100,19 @@ class StorageFirstTests(unittest.TestCase):
         self.assertIn('-i inventory/proxmox.yml -i inventory/hosts.yml',storage)  # it reads the backup secrets on pve
 
     def test_a_failure_stops_before_the_apps_and_keeps_the_lock(self):
-        for fail,last in (('k3s.yml --skip',self.CLUSTER),('storage-pending.yml',self.ASK),('storage.yml',self.PREPARE),
-                          ('proxmox-guest-startup.yml',self.PREPARE)):
+        for fail,last in (('k3s.yml --skip',self.CLUSTER),('storage-pending.yml',self.ASK),('storage.yml',self.PREPARE)):
             with self.subTest(fail=fail):
                 (self.lock/'operation.json').unlink(missing_ok=True);(self.d/'env').unlink(missing_ok=True);self.calls.write_text('')
                 ran,ok=self.deploy('storage_pending=true',fail)
                 self.assertFalse(ok);self.assertEqual(ran[-1],last);self.assertTrue(self.held())
                 self.assertNotIn('k3s.yml --tags bootstrap',self.playbooks())
                 if fail=='storage.yml':self.assertNotIn('proxmox-guest-startup.yml',self.playbooks())
+
+    def test_a_failed_startup_order_only_warns(self):
+        # It matters at the next host boot only, so it must not keep every app down.
+        ran,ok=self.deploy('storage_pending=true','proxmox-guest-startup.yml')
+        self.assertTrue(ok);self.assertIn(self.APPS,ran);self.assertFalse(self.held())
+        self.assertRegex(self.output,r'::warning::.*proxmox-guest-startup\.yml')
 
     def test_no_answer_fails(self):
         for answer in ('','storage_pending=maybe'):

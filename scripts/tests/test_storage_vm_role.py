@@ -148,7 +148,7 @@ class LabGuardTests(unittest.TestCase):
 
     def test_lab_guard(self):
         for name in ('k3s.yml', 'storage.yml', 'storage-expiry.yml', 'storage-dry-run.yml', 'storage-host-metrics.yml',
-                     'storage-preflight.yml', 'storage-fencer-token.yml'):
+                     'storage-preflight.yml', 'storage-fencer-token.yml', 'storage-pending.yml'):
             first = plays(name)[0]
             self.assertEqual(first['name'], 'Lab guard', name)
             self.assertEqual((first['hosts'], first['gather_facts'], first['any_errors_fatal'], first['tags']),
@@ -1245,12 +1245,59 @@ class SharedPlayTests(unittest.TestCase):
             got = run('deploy.yml', [found], *installed)
             self.assertEqual((got.returncode, copied(got)), (0, ['ok', 'ok']), got.stdout[-3000:] + got.stderr[-2000:])
 
+    @unittest.skipUnless(shutil.which('ansible-playbook', path=str(Path(sys.executable).parent)) or
+                         shutil.which('ansible-playbook'), 'ansible-playbook is not installed')
+    def test_storage_pending_answers(self):
+        # storage-pending.yml's own plays; only the gauge's directory is a temporary one.
+        exe = shutil.which('ansible-playbook', path=str(Path(sys.executable).parent)) or shutil.which('ansible-playbook')
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        text = json.dumps(plays('storage-pending.yml')[1:])
+        self.assertEqual(text.count('/var/lib/prometheus/node-exporter/'), 1)
+        (d / 'pending.yml').write_text(text.replace('/var/lib/prometheus/node-exporter/', f'{d}/'))
+        prom, output = d / 'storage-reconcile.prom', d / 'output'
+        gauge = 'storage_last_reconcile_success_timestamp_seconds'
+
+        def run(content, hosts):
+            prom.unlink(missing_ok=True)
+            output.unlink(missing_ok=True)
+            if content is not None:
+                prom.write_text(content)
+            (d / 'inventory.json').write_text(json.dumps({'all': {
+                'children': {'storage': {'hosts': hosts}},
+                'vars': {'ansible_python_interpreter': sys.executable, 'ansible_become': False}}}))
+            got = subprocess.run([exe, '-i', str(d / 'inventory.json'), str(d / 'pending.yml')], capture_output=True, text=True,
+                                 env=dict(os.environ, ANSIBLE_CONFIG=str(d / 'none.cfg'), GITHUB_OUTPUT=str(output)),
+                                 timeout=120, cwd=d)
+            return got, output.read_text() if output.exists() else ''
+
+        local = {'storage-01': {'ansible_connection': 'local'}}
+        other = 'storage_vg_present{vg="regen"} 1\n'
+        for name, content, answer in (
+                ('a good run', f'{other}{gauge} 1767000000\n', 'false'), ('no good run yet', f'{other}{gauge} 0\n', 'true'),
+                ('no file', None, 'true'), ('no gauge', other, 'true'), ('garbage', f'{gauge} what\n', 'true')):
+            with self.subTest(name):
+                got, wrote = run(content, local)
+                self.assertEqual((got.returncode, wrote), (0, f'storage_pending={answer}\n'), got.stdout[-3000:])
+                self.assertNotIn('WARNING: the storage VM', got.stdout)
+        with self.subTest('unreachable'):
+            got, wrote = run(None, {'storage-01': {'ansible_host': '127.0.0.1', 'ansible_port': 1}})
+            self.assertEqual((got.returncode, wrote), (0, 'storage_pending=false\n'), got.stdout[-3000:])
+            self.assertIn('WARNING: the storage VM does not answer', got.stdout)
+        with self.subTest('no storage VM in the inventory'):
+            got, wrote = run(None, {})
+            self.assertNotEqual(got.returncode, 0)
+            self.assertEqual(wrote, '')
+
     def test_storage_playbooks_share_plays(self):
         # storage-host-metrics.yml reconciles nothing, so it fetches no inventory (test_host_metrics_playbook_takes_no_lock);
         # nor does storage-fencer-token.yml (test_fencer_token_playbook_takes_no_lock_and_always_cleans_up).
         self.assertEqual(TOP_PLAYBOOKS, ['storage-dry-run.yml', 'storage-expiry.yml', 'storage-fencer-token.yml',
-                                         'storage-host-metrics.yml', 'storage-preflight.yml', 'storage.yml'])
-        for name in (n for n in TOP_PLAYBOOKS if n not in ('storage-host-metrics.yml', 'storage-fencer-token.yml')):
+                                         'storage-host-metrics.yml', 'storage-pending.yml', 'storage-preflight.yml',
+                                         'storage.yml'])
+        # storage-pending.yml only reads one gauge.
+        for name in (n for n in TOP_PLAYBOOKS if n not in ('storage-host-metrics.yml', 'storage-fencer-token.yml',
+                                                           'storage-pending.yml')):
             raw = load(ROOT / name)
             self.assertEqual(imported(raw[0]), 'storage-play-lab-guard.yml', name)
             self.assertIn('storage-play-fetch-inventory.yml', [imported(p) for p in raw], name)

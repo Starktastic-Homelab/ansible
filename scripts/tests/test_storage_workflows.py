@@ -719,10 +719,11 @@ class WorkflowTests(unittest.TestCase):
                      'scripts/tests/test_storage_vm_role.py', 'scripts/tests/test_storage_reconcile.py'):
             self.assertIn(path, ignored)
         for path in ('roles/k3s_common/**', 'k3s.yml', 'tasks/lab-guard.yml', 'scripts/tests/test_storage_fencer.py',
-                     'storage-fencer-token.yml'):
+                     'storage-fencer-token.yml', 'storage-pending.yml'):
             self.assertNotIn(path, ignored)
-        # deploy's own playbook (job fencer-token): a change to it must start a deploy, so no ignore glob may match it.
-        self.assertFalse([g for g in ignored if fnmatch.fnmatch('storage-fencer-token.yml', g)])
+            # deploy's own playbooks: a change to one must start a deploy, so no ignore glob may match it.
+            self.assertFalse([g for g in ignored if fnmatch.fnmatch(path, g) and path.startswith('storage-')])
+        self.assertIn(' storage-pending.yml ', (WORKFLOWS / 'validate.yml').read_text())  # the syntax check
 
     def test_deploy_copies_the_fencer_token_after_provision_without_the_lock(self):
         jobs = workflow('deploy.yml')['jobs']

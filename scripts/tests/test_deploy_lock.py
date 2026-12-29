@@ -40,6 +40,98 @@ class DeployLockTests(unittest.TestCase):
             self.assertEqual(run(release).returncode,0)
             self.assertFalse((lock/'operation.json').exists())
 
+class StorageFirstTests(unittest.TestCase):
+    """A storage VM with no good run yet is prepared after the cluster is up and before any app starts."""
+    CLUSTER,ASK,PREPARE,APPS=('Run K3s Playbook','Check whether the storage VM needs its first run',
+                              'Prepare a new storage VM before any app starts','Bootstrap the cluster')
+
+    def setUp(self):
+        self.steps=yaml.safe_load((ROOT/'.github/workflows/deploy.yml').read_text())['jobs']['provision']['steps']
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup);self.d=Path(tmp.name)
+        self.lock=self.d/'lock';self.lock.mkdir();(self.lock/'runner-instance').write_text('fixture')
+        # Records the playbook and its arguments; FIXTURE_ANSWER is what storage-pending.yml writes, FIXTURE_FAIL a playbook.
+        fake=self.d/'ansible-playbook'
+        fake.write_text('#!/bin/sh\necho "$*" >> "$CALLS"\ncase "$*" in *storage-pending.yml*) '
+                        'if [ -n "$FIXTURE_ANSWER" ]; then echo "$FIXTURE_ANSWER" >> "$GITHUB_OUTPUT"; fi;; esac\n'
+                        'if [ -n "$FIXTURE_FAIL" ]; then case "$*" in *" $FIXTURE_FAIL"*) exit 1;; esac; fi\n')
+        fake.chmod(0o700)
+        (self.d/'sshpass').write_text('#!/bin/sh\n');(self.d/'sshpass').chmod(0o700)
+        self.calls=self.d/'calls';self.calls.touch()
+        self.env=dict(os.environ,HOMELAB_RUNNER_INSTANCE='fixture',MAINTENANCE_OWNER='ansible/test/1',CALLS=str(self.calls),
+                      GITHUB_ENV=str(self.d/'env'),PATH=str(self.d)+':'+os.environ['PATH'],FIXTURE_ANSWER='',FIXTURE_FAIL='')
+
+    def deploy(self,answer,fail=''):
+        """Runs the steps from Acquire to Release as Actions does; returns the names of the steps that ran, the last one failed or not."""
+        self.env.update(FIXTURE_ANSWER=answer,FIXTURE_FAIL=fail);outputs={};ran=[]
+        names=[s.get('name') for s in self.steps]
+        for step in self.steps[names.index('Acquire external maintenance ownership'):
+                               names.index('Release ownership after successful configuration')+1]:
+            if 'if' in step:
+                self.assertEqual(step['if'],"steps.storage.outputs.storage_pending == 'true'")
+                if outputs.get('storage',{}).get('storage_pending')!='true':continue
+            script=step['run'].replace('maintenance-helper/scripts/maintenance_lock.py',str(ROOT/'scripts/maintenance_lock.py'))
+            for command in ('acquire','verify','release'):
+                script=script.replace('maintenance_lock.py '+command,f'maintenance_lock.py {command} --root {self.lock}')
+            output=self.d/'output';output.write_text('')
+            got=subprocess.run(['bash','-e','-c',script],env=dict(self.env,GITHUB_OUTPUT=str(output)),capture_output=True,text=True,cwd=self.d)
+            outputs[step.get('id')]=dict(l.split('=',1) for l in output.read_text().splitlines())
+            if 'acquire' in script:self.env['MAINTENANCE_NONCE']=(self.d/'env').read_text().strip().split('=',1)[1]
+            ran.append(step['name'])
+            if got.returncode:return ran,False
+        return ran,True
+
+    def playbooks(self):
+        return [' '.join(w for w in line.split()[line.split().index('--vault-password-file')+2:]
+                         if w not in ('--private-key','private_key.pem')) for line in self.calls.read_text().splitlines()]
+
+    def held(self):return (self.lock/'operation.json').exists()
+
+    def test_storage_vm_in_service(self):
+        ran,ok=self.deploy('storage_pending=false')
+        self.assertTrue(ok);self.assertNotIn(self.PREPARE,ran);self.assertFalse(self.held())
+        self.assertEqual(self.playbooks(),['k3s.yml --skip-tags bootstrap','storage-pending.yml','k3s.yml --tags bootstrap'])
+
+    def test_new_storage_vm(self):
+        ran,ok=self.deploy('storage_pending=true')
+        self.assertTrue(ok);self.assertEqual(ran[1:-1],[self.CLUSTER,self.ASK,self.PREPARE,self.APPS]);self.assertFalse(self.held())
+        self.assertEqual(self.playbooks(),['k3s.yml --skip-tags bootstrap','storage-pending.yml','storage.yml',
+                                           'proxmox-guest-startup.yml','k3s.yml --tags bootstrap'])
+        storage=next(l for l in self.calls.read_text().splitlines() if l.endswith(' storage.yml'))
+        self.assertIn('-i inventory/proxmox.yml -i inventory/hosts.yml',storage)  # it reads the backup secrets on pve
+
+    def test_a_failure_stops_before_the_apps_and_keeps_the_lock(self):
+        for fail,last in (('k3s.yml --skip',self.CLUSTER),('storage-pending.yml',self.ASK),('storage.yml',self.PREPARE),
+                          ('proxmox-guest-startup.yml',self.PREPARE)):
+            with self.subTest(fail=fail):
+                (self.lock/'operation.json').unlink(missing_ok=True);(self.d/'env').unlink(missing_ok=True);self.calls.write_text('')
+                ran,ok=self.deploy('storage_pending=true',fail)
+                self.assertFalse(ok);self.assertEqual(ran[-1],last);self.assertTrue(self.held())
+                self.assertNotIn('k3s.yml --tags bootstrap',self.playbooks())
+                if fail=='storage.yml':self.assertNotIn('proxmox-guest-startup.yml',self.playbooks())
+
+    def test_no_answer_fails(self):
+        for answer in ('','storage_pending=maybe'):
+            with self.subTest(answer=answer):
+                (self.lock/'operation.json').unlink(missing_ok=True);(self.d/'env').unlink(missing_ok=True)
+                ran,ok=self.deploy(answer)
+                self.assertFalse(ok);self.assertEqual(ran[-1],self.ASK);self.assertTrue(self.held())
+
+    def test_each_play_belongs_to_exactly_one_part(self):
+        plays=yaml.safe_load((ROOT/'k3s.yml').read_text());names=[]
+        def tags(node):  # every tag below a role's tasks, blocks included
+            if isinstance(node,list):return set().union(*map(tags,node)) if node else set()
+            if not isinstance(node,dict):return set()
+            own=node.get('tags',[]);own={own} if isinstance(own,str) else set(own)
+            return own.union(*(tags(v) for k,v in node.items() if k in('block','rescue','always')))
+        for play in plays:
+            if 'always' in play['tags']:continue
+            if 'bootstrap' in play['tags']:names.append(play['name']);continue
+            self.assertEqual(names,[],'a cluster play after the bootstrap plays would run too early')
+            for role in play.get('roles',[]):
+                for f in (ROOT/'roles'/role['role']/'tasks').glob('*.yml'):
+                    self.assertFalse(tags(yaml.safe_load(f.read_text()))&{'bootstrap','always','never'},f)
+        self.assertEqual(names,['Recover nodes drained by Terraform','Bootstrap cluster'])
+
 class DeployTriggerTests(unittest.TestCase):
     def test_docs_only_push_deploys_nothing_and_pull_requests_still_validate_docs(self):
         on=lambda name:yaml.safe_load((ROOT/'.github/workflows'/name).read_text())[True]

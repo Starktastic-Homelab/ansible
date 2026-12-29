@@ -14,6 +14,10 @@ packer → terraform → ansible → apps; the system overview is `../CLAUDE.md`
   `proxmox_workflow_dispatch` role, playbook, workflow and test, the `maintenance_runner` role, playbook and test
   (applied to VM300 by hand). So docs-only commits (including this file) deploy nothing; PRs still run
   `validate.yml` on them.
+- `deploy.yml` runs `k3s.yml` in two parts: the cluster (`--skip-tags bootstrap`), then the uncordon and ArgoCD
+  (`--tags bootstrap`), so a new play belongs to one of them. In between it asks the storage VM (`storage-pending.yml`)
+  whether it has had a good run since it was created. If not (a joint rebuild), it runs `storage.yml` and
+  `proxmox-guest-startup.yml` first; a failure there starts no app and keeps the lock.
 - `deploy.yml` also runs on Terraform's `repository_dispatch: infrastructure-changed`. Deploys queue and
   are never cancelled, since an interrupted `helm upgrade` leaves a pending release.
 - **A change to `group_vars/proxmox_hosts/i915_sriov.yml` on `main` reboots the Proxmox host**, runner included

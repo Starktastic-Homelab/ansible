@@ -27,7 +27,7 @@ Precedent: one failed-run lock has been released by hand. That was ansible deplo
 Use it when all of these are true:
 - `/var/lib/homelab-maintenance/operation.json` exists on VM300.
 - Its `owner` is a CI run: `Starktastic-Homelab/terraform/<run_id>/<attempt>` or `Starktastic-Homelab/ansible/<run_id>/<attempt>`. Five workflows set this: terraform `apply.yml@main:116`, and ansible `deploy.yml@main:85`, `storage.yml@main:77` (when its `held_lock_owner` input is empty), `storage-expiry.yml@main:40` and `i915-sriov-upgrade.yml@main:29`. An ansible owner alone does not say which of the four ansible workflows holds the lock; the `operation` value (2.1) and the run's workflow name do. The script refuses any owner that is not `<a>/<b>/<digits>/<digits>` (`NOT A CI OWNER`); its test ties that shape to `deploy.yml`.
-- Its `stage` is `acquired`, `applying` or `recovering`. Those are the only stages CI writes (`maintenance_lock.py:135`; `maintenance_apply.py@main:146,150`). `held` means a person took it over: stop and find out who, unless your own `held-by-me` marker (4.4) is there.
+- Its `stage` is `acquired`, `applying`, `applying-k3s` (only `terraform-joint`) or `recovering`. Those are the only stages CI writes (`maintenance_lock.py:135`; `maintenance_apply.py@main:146,150`). `held` means a person took it over: stop and find out who, unless your own `held-by-me` marker (4.4) is there.
 - That run attempt has ended (failed or cancelled), and no process of it is left on VM300 (2.3).
 
 Do not use it:
@@ -70,10 +70,11 @@ sudo python3 -I -c 'import json; d=json.load(open("/var/lib/homelab-maintenance/
 ```
 
 Write down `owner`, `operation`, `stage` and `created_at` (UTC, written at acquire, `maintenance_lock.py:137`).
-- `operation` picks the section. CI writes eight values:
+- `operation` picks the section. CI writes nine values:
   - `ansible-deploy` (`deploy.yml@main:152`): 3.6 and 3.7.
   - `terraform-normal`, `terraform-drain` or `terraform-destroy` (the k3s call, terraform `maintenance_apply.py@main:51`): 3.2 to 3.4. A `terraform-normal` lock can come from a run that drained: look for the D41 notice in its log (3.1).
   - `terraform-storage-normal` (the storage-root call of the same apply job: the same line, with `--chdir storage` from terraform `apply.yml@main:215`): 3.10 (facts in 3.9).
+  - `terraform-joint` (terraform `maintenance_apply.py --joint`: the storage VM and every k3s VM in one run): 3.11.
   - `ansible-storage` (`storage.yml@main:253`) and `ansible-storage-expiry` (`storage-expiry.yml@main:124`): not covered by 3.6 or 3.7. Facts in 3.9.
   - `ansible-i915-upgrade` (`i915-sriov-upgrade.yml@main:113`): 3.8.
   - CI at these commits writes no other value. A lock that a person took by hand is not for this runbook (section 1). A person takes one with `lock.sh`; its operation is always `storage-cutover:<suffix>`. The code reads one such shape: the `storage.yml` workflow adopts a held lock only with owner `claude-code/storage-restore/<UTC ts>` and operation `storage-cutover:storage-restore` (`storage.yml@main:189,198`). The apps migration copy tool, removed in ADR 0017 Task 5.9, wanted `storage-cutover:<id>`.
@@ -180,6 +181,7 @@ Which section, by `operation` (2.1):
 - `ansible-deploy`: 3.6 and 3.7.
 - `terraform-normal`, `terraform-drain`, `terraform-destroy`: 3.2 to 3.4.
 - `terraform-storage-normal`: 3.10 (facts in 3.9).
+- `terraform-joint`: 3.11.
 - `ansible-storage`, `ansible-storage-expiry`: not covered by 3.6 or 3.7. Facts in 3.9.
 - `ansible-i915-upgrade`: 3.8 ("The upgrade's own lock").
 - 3.8 (a host reboot) goes by boot time, not by `operation`. Its pointer to 3.4 or 3.6 holds for the first two rows only. The `terraform-storage-normal` row and the `ansible-storage` row stay not covered after a reboot.
@@ -325,6 +327,7 @@ Resume is in 5.2 (D50(i) steps 4-5, terraform `storage-safe-maintenance.md@main:
   - "Upgrade k3s on existing workers": **a worker may be left cordoned by the role** (it drains the worker first), and half-upgraded. The roll stops at that node. Uncordon only after the failed task is read, with Ben's OK.
   - "Retire verified replaced worker Nodes": live (retirement is enabled, 2.3). Stale Node objects may be deleted.
   - "Join workers": agents may be half-installed.
+  - Between the two runs of `k3s.yml` the deploy asks whether the storage VM still needs its first good run (step "Check whether the storage VM needs its first run"). If it does, the step "Prepare a new storage VM before any app starts" runs `storage.yml` under this lock. A failure in either: the cluster is up, **ArgoCD has not started and no app runs**. The storage VM exports a volume only after its checks, so the data is untouched. Read the storage error first (`new-root-create`, `lv-missing`, `vg-missing`: apps `storage-vm-rebuild.md`, "Together with the k3s VMs"). After the fix: release, then rerun the deploy or dispatch it. The new run asks the storage VM again.
   - "Recover nodes drained by Terraform": **drained nodes stay cordoned**.
   - "Bootstrap cluster": nodes are already uncordoned; ArgoCD or helm may be half-applied.
   - The role internals behind these effects were not read.
@@ -390,7 +393,7 @@ Facts only. The steps for `terraform-storage-normal` are in 3.10. This runbook h
 
 ### 3.10 The storage root lock, and k3s applied with no dispatch (question 18)
 
-A PR changes one root (`validate-and-plan.yml@main:110,144-146`), so only two shapes exist. The stage facts are in 3.9.
+A PR changes one root (terraform `scripts/apply_preflight.py`), so only two shapes exist. The one exception, a joint rebuild, is 3.11. The stage facts are in 3.9.
 
 **A storage PR** (the k3s call had no changes and sent nothing). By stage of the `terraform-storage-normal` lock:
 - `acquired`: no storage apply ran. On pve, read-only: `qm status 101` is `running`. Nothing by hand. Release (section 4, Ben OK). Resume: a rerun only if the 5.2 rule allows it, else a fresh PR; for a storage rebuild it must change `generation` again.
@@ -403,6 +406,19 @@ A PR changes one root (`validate-and-plan.yml@main:110,144-146`), so only two sh
 3. Rebuild `drained_nodes` from the k3s step's cordon lines (3.3 method). A D41 run cordons every node, and the list is every node that was schedulable before (`maintenance_apply.py@main:140-141`). On 2026-12-10 it was `["kube-master-01","kube-worker-01","kube-worker-02"]`.
 4. Ben OK, lock free, no run in progress, outside :02 to :10 UTC: send the dispatch with that list, with the command of 3.5. For the list of 2026-12-10 its JSON line is `{"event_type":"infrastructure-changed","client_payload":{"drained_nodes":["kube-master-01","kube-worker-01","kube-worker-02"]}}`. Expected: a `deploy.yml` run with event `repository_dispatch`. It waits for every node, uncordons the listed ones (`k3s.yml@main:156-182`) and bootstraps.
 5. Never rerun that terraform run (5.2: its k3s step applied). Never use `gh workflow run deploy.yml` instead when the list is not empty: it sends `[]` (`deploy.yml@main:82-84`). The saved plan stays under `pr-<N>/` (question 13).
+
+### 3.11 A joint rebuild failed (operation `terraform-joint`; no real run yet)
+
+One run and one lock: it checks both saved plans, cordons and drains every node, waits up to 10 minutes until no retained volume is attached, applies `storage/`, then the k3s root. The log shows each part. While any of these is open, **merge nothing in terraform**: `main` already names the new images, so every next plan replaces the k3s VMs.
+
+- **No lock, run red:** a check refused, or a volume stayed attached. Nothing was replaced, and the run uncordoned the nodes that it had cordoned. Fix the cause. A rerun is allowed: the saved plans are still good if the state did not move, and the preflight checks that.
+- **`acquired`:** no apply ran. Either the run died before or during the drain, or an uncordon failed (the error names the nodes). On pve all four VMs still run. Ben OK: uncordon the nodes that the log shows as cordoned by this run, release (section 4).
+- **`applying`:** the storage apply may have started, failed or finished; no k3s VM was touched. As 3.10 "A storage PR", `applying`. If `Apply complete!` is there for `storage/`, go on as the next row, "before any k3s destroy".
+- **`applying-k3s`:** the storage VM is new, and has exported nothing yet. Read the log for the k3s root's `Destroying...`:
+  - **Before any k3s destroy** (all three k3s VMs still run, `kubectl get nodes` answers, all cordoned): the house comes back on the old cluster. Ben OK: release, then finish as a storage day: dispatch `storage.yml`, then apps `storage-vm-rebuild.md` "After the rebuild".
+  - **After a k3s destroy:** as 3.4. The fix is a new terraform PR. Its plan changes the k3s root alone, and its deploy prepares the new storage VM before the apps.
+- **`recovering`:** both applies finished; no dispatch was sent. Ben OK: release, then send the dispatch as in 3.10 step 4 with an empty list, because every node is new.
+- Never rerun a `terraform-joint` run that reached `applying`: its plans are stale, and the preflight refuses them.
 
 ## 4. Release
 

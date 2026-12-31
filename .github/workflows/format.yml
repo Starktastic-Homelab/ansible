@@ -18,6 +18,6 @@ jobs:
           token: ${{ secrets.ORG_DISPATCH_TOKEN }}
 
       - name: Prettier
-        uses: creyD/prettier_action@v4.6
+        uses: creyD/prettier_action@v4.7.0
         with:
           prettier_options: --write **/*.{yaml,yml,json}

@@ -409,7 +409,9 @@ A PR changes one root (terraform `scripts/apply_preflight.py`), so only two shap
 4. Ben OK, lock free, no run in progress, outside :02 to :10 UTC: send the dispatch with that list, with the command of 3.5. For the list of 2026-12-10 its JSON line is `{"event_type":"infrastructure-changed","client_payload":{"drained_nodes":["kube-master-01","kube-worker-01","kube-worker-02"]}}`. Expected: a `deploy.yml` run with event `repository_dispatch`. It waits for every node, uncordons the listed ones (`k3s.yml@main:156-182`) and bootstraps.
 5. Never rerun that terraform run (5.2: its k3s step applied). Never use `gh workflow run deploy.yml` instead when the list is not empty: it sends `[]` (`deploy.yml@main:82-84`). The saved plan stays under `pr-<N>/` (question 13).
 
-### 3.11 A joint rebuild failed (operation `terraform-joint`; no real run yet)
+### 3.11 A joint rebuild failed (operation `terraform-joint`; no real failure yet)
+
+The joint rebuild itself ran for real on 2026-12-31 (terraform #300, deploy run 52892238686) and succeeded. A failed joint rebuild has never happened: the first attempt, on 2026-12-30, stopped at a download before the lock and before any node was cordoned. So the ways out below are `(not rehearsed)`.
 
 One run and one lock: it checks both saved plans, cordons and drains every node, waits up to 10 minutes until no retained volume is attached, applies `storage/`, then the k3s root. The log shows each part. While any of these is open, **merge nothing in terraform**: `main` already names the new images, so every next plan replaces the k3s VMs.
 
